@@ -15,7 +15,7 @@ from typing import Annotated, Any, Callable, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from . import __version__, parse
 from .account import Profile
@@ -68,7 +68,13 @@ class StoreServer(MCPServer):
                 not isinstance(c, dict) or c.keys() != Selection.model_fields.keys() for c in changes
             ):
                 raise ToolError("changes must be an array of line_id and selected pairs")
-        return await super().call_tool(name, arguments, context)
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            # MCP 2.3 includes raw Pydantic input values in validation errors.
+            if name in _account_params and isinstance(exc.__cause__, ValidationError):
+                raise ToolError(f"Invalid arguments for {name}. Check the tool schema.") from None
+            raise
 
 
 mcp = StoreServer("aliexpress-ru", instructions=INSTRUCTIONS, version=__version__)

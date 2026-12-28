@@ -16,6 +16,11 @@ def chrome():
     return shutil.which("google-chrome") or shutil.which("chromium")
 
 
+# The fake store, like the real one, owns the quantity across Chrome launches.
+# Its lifetime is the isolated stdio subprocess for one test.
+_store = {"units": 1}
+
+
 @contextmanager
 def offline_browser(path, headless):
     from test_identity import CARD
@@ -27,17 +32,23 @@ def offline_browser(path, headless):
         "https://aliexpress.ru/top": combo(CART),
         "https://aliexpress.ru/cart": CART + """<script>
             const qty = document.querySelector('[class*=ProductNumAction__quantity__]');
-            if (localStorage.units) qty.textContent = localStorage.units;
-            new MutationObserver(() => localStorage.units = qty.textContent)
+            qty.textContent = "__UNITS__";
+            new MutationObserver(() => fetch("/save-quantity", {
+                method: "POST", body: qty.textContent
+            }))
                 .observe(qty, {childList: true});
         </script>""",
     }
 
     def intercept(route):
+        if route.request.url == "https://aliexpress.ru/save-quantity" and route.request.method == "POST":
+            _store["units"] = int(route.request.post_data)
+            return route.fulfill(status=204)
         html = pages.get(route.request.url)
         if html is None:
             route.abort()
         else:
+            html = html.replace("__UNITS__", str(_store["units"]))
             route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + html)
 
     with sync_playwright() as pw:
