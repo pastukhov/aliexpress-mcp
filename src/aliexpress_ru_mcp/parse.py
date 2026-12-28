@@ -136,6 +136,13 @@ def item_url(item_id: int, source_id: int = 0, page: str | None = None) -> str:
     return f"{BASE}/item/{slug}/{page}" if page else f"{BASE}/item/{slug}.html"
 
 
+def variant_url(item_id: int, source_id: int, sku_id: object) -> str | None:
+    sku = str(sku_id)
+    if not item_id or not sku.isascii() or not sku.isdecimal():
+        return None
+    return f"{item_url(item_id, source_id)}?sku_id={sku}"
+
+
 def parse_item_ref(ref: str | int) -> tuple[int, int]:
     """"1005005416845229", "1_438997055" or a product URL → (item_id, source_id)."""
     text = str(ref).strip()
@@ -214,6 +221,7 @@ def snippet(product: dict) -> dict:
             "cost_rub_from": num(delivery_cost) if isinstance(delivery_cost, (int, float)) else None,
             "days": eta,
         }) or None,
+        "variant_url": variant_url(item_id, source_id, props.get("preselectSkuId")),
         "listing_sku_id": str(props["preselectSkuId"]) if props.get("preselectSkuId") else None,
         "variants": len(all_skus) if len(all_skus) > 1 else None,
         "choice": True if props.get("isCombo") or "partWrap.image.tags.choice#image" in texts else None,

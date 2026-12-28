@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,10 @@ def _on_captcha(page) -> bool:
         return False
 
 
+def browser_channel(chrome: Path = Path("/opt/google/chrome/chrome")) -> str:
+    return "chrome" if chrome.is_file() else "chromium"
+
+
 def _mint(proxy: str | None, headless: bool, captcha_wait: float) -> BrowserSession:
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import sync_playwright
@@ -77,7 +82,7 @@ def _mint(proxy: str | None, headless: bool, captcha_wait: float) -> BrowserSess
                 headless=headless,
                 # The "new" headless mode is a real Chromium; the old headless
                 # shell is fingerprinted much more easily.
-                channel="chromium",
+                channel=browser_channel(),
                 proxy={"server": proxy} if proxy else None,
                 args=["--disable-blink-features=AutomationControlled"],
             )

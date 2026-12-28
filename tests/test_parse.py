@@ -69,6 +69,7 @@ def test_search_items_are_numbers_with_source_ids():
     local = [i for i in items if i["source_id"] == 1]
     assert local and all(i["url"].endswith(f"/1_{i['item_id']}.html") for i in local)
     assert all(i["listing_sku_id"].isdigit() for i in items)
+    assert all(i["variant_url"] == f"{i['url']}?sku_id={i['listing_sku_id']}" for i in items)
     first = items[0]
     assert first["price_before_discount_rub"] == 1002 and first["discount_percent"] == 50
     assert first["orders"] == 600 and first["rating"] == 3.8
@@ -261,3 +262,9 @@ def test_region_hint_picks_among_namesakes():
     best, others = parse.pick_city(cities, "Кировск")
     assert best["localityType"] == "город" and any("Мурманская" in (o["provinceName"]) for o in others)
     assert parse.pick_city(cities, "Нигдебург") == (None, [])
+
+
+def test_variant_url():
+    assert parse.variant_url(POWERBANK_RU, 1, 123) == "https://aliexpress.ru/item/1_438997055.html?sku_id=123"
+    for invalid in (None, "", "1&sku_id=2"):
+        assert parse.variant_url(HEADLAMP, 0, invalid) is None
