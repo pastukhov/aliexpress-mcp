@@ -1,5 +1,7 @@
 # aliexpress-ru-mcp
 
+Based on [SZhukovWork/aliexpress-ru-mcp](https://github.com/SZhukovWork/aliexpress-ru-mcp) (MIT). This version adds a dedicated Chrome profile and cart tools.
+
 **English** · [Русский](README.ru.md)
 
 > Browse aliexpress.ru anonymously. Sign in separately to manage your cart.
@@ -116,7 +118,7 @@ published there.
 Claude Code:
 
 ```bash
-claude mcp add aliexpress -e AE_CITY=Москва -- uvx --from git+https://github.com/SZhukovWork/aliexpress-ru-mcp aliexpress-ru-mcp
+claude mcp add aliexpress -e AE_CITY=Москва -- uvx --from git+https://github.com/pastukhov/aliexpress-mcp aliexpress-ru-mcp
 ```
 
 Any MCP client (`claude_desktop_config.json`, `.mcp.json`, …):
@@ -126,7 +128,7 @@ Any MCP client (`claude_desktop_config.json`, `.mcp.json`, …):
   "mcpServers": {
     "aliexpress": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/SZhukovWork/aliexpress-ru-mcp", "aliexpress-ru-mcp"],
+      "args": ["--from", "git+https://github.com/pastukhov/aliexpress-mcp", "aliexpress-ru-mcp"],
       "env": {"AE_CITY": "Москва"}
     }
   }

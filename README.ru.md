@@ -1,5 +1,7 @@
 # aliexpress-ru-mcp
 
+Основано на [SZhukovWork/aliexpress-ru-mcp](https://github.com/SZhukovWork/aliexpress-ru-mcp) (MIT). В этой версии добавлены отдельный профиль Chrome и управление корзиной.
+
 [English](README.md) · **Русский**
 
 > Искать товары на aliexpress.ru можно без входа. Для управления корзиной войдите в отдельном профиле.
@@ -120,7 +122,7 @@ MCP различает сеансы по случайному ключу вхо�
 Claude Code:
 
 ```bash
-claude mcp add aliexpress -e AE_CITY=Москва -- uvx --from git+https://github.com/SZhukovWork/aliexpress-ru-mcp aliexpress-ru-mcp
+claude mcp add aliexpress -e AE_CITY=Москва -- uvx --from git+https://github.com/pastukhov/aliexpress-mcp aliexpress-ru-mcp
 ```
 
 Любой MCP-клиент (`claude_desktop_config.json`, `.mcp.json` и т. п.):
@@ -130,7 +132,7 @@ claude mcp add aliexpress -e AE_CITY=Москва -- uvx --from git+https://gith
   "mcpServers": {
     "aliexpress": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/SZhukovWork/aliexpress-ru-mcp", "aliexpress-ru-mcp"],
+      "args": ["--from", "git+https://github.com/pastukhov/aliexpress-mcp", "aliexpress-ru-mcp"],
       "env": {"AE_CITY": "Москва"}
     }
   }
