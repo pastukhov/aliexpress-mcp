@@ -18,7 +18,11 @@ pytestmark = pytest.mark.live
 
 HEADLAMP = 1005005416845229   # Choice item with 7 variants and coupons
 POWERBANK_RU = 438997055       # local seller, /item/1_438997055.html
-TOOLS = {"search_products", "get_product", "get_reviews", "compare_products"}
+TOOLS = {
+    "search_products", "get_product", "get_reviews", "compare_products",
+    "login", "auth_status", "logout", "get_cart",
+    "add_to_cart", "set_cart_quantity", "remove_from_cart", "select_cart_items",
+}
 
 
 async def _call_all(cache_dir):
@@ -45,7 +49,7 @@ async def _call_all(cache_dir):
             return tools, results
 
 
-def test_all_tools_over_stdio(tmp_path):
+def test_public_tools_over_stdio(tmp_path):
     tools, r = anyio.run(_call_all, tmp_path)
     assert tools == TOOLS
     assert (tmp_path / "session.json").exists(), "the server did not mint a session itself"

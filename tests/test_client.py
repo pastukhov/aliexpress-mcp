@@ -152,3 +152,10 @@ def test_freight_is_asked_like_the_product_page(site):
     assert first["provinceCode"] == EKB.province_code and first["cityCode"] == EKB.city_code
     assert second["sendGoodsCountry"] == "RU"  # local seller
     assert assumed == "RU" and resp["methods"]
+
+
+def test_browser_channel(tmp_path):
+    chrome = tmp_path / "chrome"
+    assert antibot.browser_channel(chrome) == "chromium"
+    chrome.touch()
+    assert antibot.browser_channel(chrome) == "chrome"

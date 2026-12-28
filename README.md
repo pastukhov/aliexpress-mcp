@@ -2,7 +2,7 @@
 
 **English** · [Русский](README.ru.md)
 
-> Buyer side: works with the public aliexpress.ru storefront; no account needed.
+> Browse aliexpress.ru anonymously. Sign in separately to manage your cart.
 
 An [MCP](https://modelcontextprotocol.io) server that gives LLM agents live,
 honestly-labelled data from [aliexpress.ru](https://aliexpress.ru), the Russian
@@ -24,16 +24,16 @@ This one is built around not doing that:
 | Empty delivery: the ship-from country guessed as "RU", the API answers "no methods" | The delivery quote is requested exactly as the product page does; an empty answer is reported as "unknown", never as free |
 | Delivery quoted for a different city than asked (the region lives in a cookie) | The region is set on every request, and the city the site echoes back is checked |
 | A lot of 100 pieces compared with a single piece (the payload's `lot` flag stays false on lot cards) | Lot size read from the card's own unit text ("Цена за 1 лот (100 штук)") |
-| `/item/1_XXXX.html` items fail with the bare id | `source_id` is handled everywhere and corrected automatically |
+| `/item/1_XXXX.html` items fail with the bare id | `source_id` is corrected automatically for public product lookups |
 | "Sellers leave characteristics empty" — they are loaded by an async widget | Characteristics (and optionally the description) come from the same widget endpoint the page uses |
 | Only the first page of review texts | Real review pagination, sort by lowest rating first, star / photo / "from Russia" filters |
 | Deep search pages repeat earlier items | Pages are chained with the site's own continuation token |
 | Anti-bot captcha, blocked sessions | Headless Chromium mints a session once; a blocked session is re-minted automatically; otherwise a clear error |
 
-Every response carries `fetched_at`; price and delivery answers also say which
-city they are for.
+Every public storefront response carries `fetched_at`. Price and delivery
+answers also say which city they are for.
 
-## Tools
+## Public storefront tools
 
 | Tool | What it returns |
 |---|---|
@@ -42,7 +42,56 @@ city they are for.
 | `get_reviews(item_id, source_id, sort, stars, with_photos, from_russia, with_follow_up, page, limit, include_aspects)` | Reviews with date, stars, text and original text, bought variant, photos, helpful votes, buyer country, seller reply, follow-up; the star split; AliExpress's aspect tags ("Яркий свет" — 16 mentions, 100 % positive) |
 | `compare_products(items, city)` | Up to 10 items side by side: price, variant, price range, price after coupons for one unit, cheapest and fastest delivery, rating, reviews, orders, flags |
 
-## Requirements
+## Account and cart tools
+
+Use this checkout on Linux with Google Chrome installed and a graphical session
+for sign-in. Keep the local stdio server running during login. Only connect
+trusted clients, as they can read and change the signed-in cart.
+
+1. Call `login()` and complete sign-in in the Chrome window within ten minutes.
+   Enter passwords, SMS codes and captchas only on the site. If redirected
+   to the home page, open the profile in the same tab.
+2. Call `auth_status()`. Wait for `authenticated` if you see `login_pending`.
+   If another process owns the profile, `profile_busy` means you need to wait
+   for it to finish. Sign in again if the site ends the session.
+3. Call `get_cart()`. Check the status of `regular` and `combo` separately.
+   Only `ok` with an empty `items` list confirms an empty cart. Missing amounts
+   are unknown. Use the site's totals for the selection, counting delivery once.
+
+| Tool | Effect |
+|---|---|
+| `add_to_cart(item_id, sku_id, quantity, cart_type, revision, source_id=0)` | Raise this variant to the target total. If the quantity already meets the target, return `unchanged`. Pass `sku_id` as a string and use `source_id=1` for `/item/1_<id>.html`. |
+| `set_cart_quantity(line_id, quantity, revision)` | Set a line to an absolute quantity. Both quantity tools accept 1–99 within site limits. |
+| `remove_from_cart(line_id, revision)` | Remove only the specified line. For multiple units, the server first reduces the quantity to one. |
+| `select_cart_items(cart_type, changes, revision)` | Pass a nonempty array such as `[{"line_id":"…","selected":true}]`, with each line from that cart appearing once. |
+| `logout()` | Sign out of this dedicated profile and keep its files. |
+
+Use the latest `revision` of the requested cart and copy `line_id` from its
+`items`. A `variant_url` can open a different SKU. Check the requested options
+and seller. If the variant is uncertain, stop. After a successful change,
+use the returned `cart.revision`. On `revision_conflict`, `partial` or
+`outcome_unknown`, call `get_cart()` and review the current state before
+taking any further action. Partially completed operations can leave changes in place.
+Check the per-line `results` and any `differences`.
+
+The server stops starting new cart actions after 90 seconds, including queue
+time. For `deadline_exceeded`, `partial` or `outcome_unknown`, read the cart
+again before requesting any remaining changes.
+
+The server keeps one private Chrome profile per OS user under
+`$XDG_STATE_HOME/aliexpress-ru-mcp/chrome` (default
+`~/.local/state/aliexpress-ru-mcp/chrome`, mode 0700). It persists across
+server restarts. The account browser runs in the background after sign-in
+and uses neither your everyday Chrome profile nor `AE_PROXY`. Adding a new
+item separately checks public product and variant IDs through the search
+client. If the catalog is unavailable, the variant mismatches or the quantity
+cannot be verified, the server refuses to add the item.
+
+Use `login` when switching accounts and read the cart again. Session checks
+combine a random login key with the display name. Switching accounts outside
+`login` may go undetected if the display names match.
+
+## Public storefront requirements
 
 | | |
 |---|---|
@@ -56,6 +105,13 @@ city they are for.
 | Tested on | Linux (CachyOS; Playwright uses its Ubuntu build there). macOS and Windows are supported by Playwright but untested |
 
 ## Install
+
+To use the account tools from this checkout, run `uv venv && uv pip install -e .`
+in the project directory. Set your MCP client's command to the absolute path
+of `.venv/bin/aliexpress-ru-mcp` and use an empty argument list.
+
+The following examples install upstream from GitHub. They only provide tools
+published there.
 
 Claude Code:
 
@@ -77,19 +133,17 @@ Any MCP client (`claude_desktop_config.json`, `.mcp.json`, …):
 }
 ```
 
-From a checkout: `uv venv && uv pip install -e . && .venv/bin/aliexpress-ru-mcp`.
-
-## Configuration (environment variables)
+## Public storefront configuration (environment variables)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AE_CITY` | `Москва` | City for prices and delivery quotes, as named on the site. Add the region for namesakes: `Кировск, Мурманская`. Every tool also takes a `city` argument |
+| `AE_CITY` | `Москва` | City for prices and delivery quotes, as named on the site. Add the region for namesakes, e.g. `Кировск, Мурманская`. Search, product and comparison tools also take a `city` argument |
 | `AE_PROXY` | — | Proxy URL for both HTTP and the browser, e.g. `http://user:pass@host:3128` |
 | `AE_MIN_INTERVAL` | `1.0` | Seconds between requests to aliexpress.ru. The site throttles bursts |
 | `AE_CACHE_DIR` | `~/.cache/aliexpress-ru-mcp` | Anti-bot session (file mode 0600) and resolved cities |
 | `AE_HEADLESS` | `1` | `0` opens a visible browser window when a session is minted — use it once if the site shows a captcha; solve it and the session is reused |
 
-## What the numbers mean
+## What the numbers mean on the public storefront
 
 - **`price_rub`** is the variant's price for an anonymous buyer right now
   ("цена сейчас" on the card); `price_before_discount_rub` is the crossed-out one.
@@ -135,23 +189,17 @@ From a checkout: `uv venv && uv pip install -e . && .venv/bin/aliexpress-ru-mcp`
 - Unofficial: relies on the storefront's internal endpoints, which can change
   at any time. Parsers are isolated in `parse.py` and covered by tests on
   recorded responses.
-- Anonymous only: a signed-in buyer may see personal prices and coupons
+- Public tools remain anonymous after sign-in. A buyer may see personal prices and coupons
   (new-user coupons, loyalty). Checkout is the final authority on totals.
 - Tested from a Russian IP. After many fresh sessions from one IP the anti-bot
   can show a captcha even to the browser: wait, or run once with `AE_HEADLESS=0`.
 - Search price sorting and the price window use AliExpress's own price field;
-  a shown price can fall outside the window (see "What the numbers mean").
+  a shown price can fall outside the window (see "What the numbers mean on the public storefront").
 - Reviews come 10 per request; the star filter takes one star value at a time.
-- Read-only: no account, cart or orders (see Roadmap).
-
-## Roadmap
-
-- **Later: optional account mode** (off by default). Log in once in a visible
-  browser window — credentials never pass through the MCP client — to see your
-  personal prices, claimed coupons and exact delivery to your address.
-- **Later: cart** — `add_to_cart` / `get_cart` on top of the account mode, to
-  check coupon and combo totals exactly.
-  Checkout, payment and address changes are deliberately out of scope.
+- Cart tools depend on the site's interface. A missing combo cart or ambiguous
+  controls can make a cart unavailable. Cart changes and logout have offline
+  test coverage only. No checkout, payment, coupon redemption, address changes,
+  messages or order history.
 
 ## Development
 
@@ -164,6 +212,6 @@ uv venv && uv pip install -e '.[dev]'
 ## Disclaimer
 
 Not affiliated with AliExpress or Alibaba Group. Intended for personal price
-research; respect aliexpress.ru's terms of use and keep request rates low.
+research and cart management. Respect aliexpress.ru's terms of use and keep request rates low.
 
 License: MIT.

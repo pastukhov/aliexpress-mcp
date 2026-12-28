@@ -106,6 +106,19 @@ def default_city_name() -> tuple[str, str]:
     return (env, "AE_CITY environment variable") if env else (DEFAULT_CITY, "default (set AE_CITY to change)")
 
 
+_public: AliexpressClient | None = None
+_public_lock = threading.Lock()
+
+
+def public_client() -> AliexpressClient:
+    """Share the anonymous session and its per-request lock across public reads."""
+    global _public
+    with _public_lock:
+        if _public is None:
+            _public = AliexpressClient()
+        return _public
+
+
 class AliexpressClient:
     def __init__(self) -> None:
         self._lock = threading.RLock()

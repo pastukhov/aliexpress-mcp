@@ -1,0 +1,565 @@
+"""Offline DOM tests. Every page is served by Playwright, including redirects."""
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+from playwright.sync_api import TimeoutError, sync_playwright
+
+from aliexpress_ru_mcp import storefront
+from aliexpress_ru_mcp.storefront import CartError, Storefront
+
+
+@pytest.fixture(scope="module")
+def browser():
+    exe = shutil.which("google-chrome") or shutil.which("chromium")
+    if not exe:
+        pytest.skip("offline storefront tests require Chrome or Chromium")
+    with sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=exe) as browser:
+            yield browser
+
+
+@pytest.fixture
+def page(browser, monkeypatch):
+    monkeypatch.setattr(storefront, "_TIMEOUT", 800)
+    context = browser.new_context(offline=True, service_workers="block")
+    try:
+        yield context.new_page()
+    finally:
+        context.close()
+
+
+def row(sku, qty, checked=""):
+    return f"""
+    <section data-testid="productContainer">
+        <a data-testid="productImageLink" href="/item/2_111.html?sku_id={sku}">image</a>
+        <div data-testid="product"><a class="ProductDescription__title__x">Кружка</a></div>
+        <div data-testid="productSku">Цвет {sku}</div>
+        <label data-testid="productSelect"><input type="checkbox" {checked}
+            onchange="document.querySelector('h1').innerText='Выбрано 0 из 2'"></label>
+        <span class="ProductPrice__formattedPrice__x">1 234,50 ₽</span>
+        <span class="ProductPrice__originalPrice__x">1 500 ₽</span>
+        <span class="ProductPrice__discountPercent__x">−18%</span>
+        <span class="ProductShippingInfo__delivery__x">до 11 янв, 56 ₽</span>
+        <button data-testid="productDecrementButton" onclick="this.nextElementSibling.textContent--">-</button>
+        <span class="ProductNumAction__quantity__x">{qty}</span>
+        <button data-testid="productIncrementButton" onclick="
+            const node=this.previousElementSibling;
+            setTimeout(() => node.textContent++, 200)">+</button>
+        <button data-testid="productRemoveButton" onclick="
+            window.removing=this.parentNode; document.getElementById('confirm').showModal()">x</button>
+    </section>
+    """
+
+
+CART = f"""
+<h1>Выбрано 1 из 2</h1>
+<a data-testid="storeLink">Лавка</a>
+{row("101", 1)}
+{row("102", 2, "checked")}
+<div class="OrderInfo__row__x">1 товар, 2 шт.<span>2 469 ₽</span></div>
+<div class="OrderInfo__row__x">Доставка до 11 янв, пн<br>56 ₽</div>
+<div class="OrderInfo__row__x">К оформлению<br>2 525 ₽</div>
+<dialog id="confirm">
+  <h2>Удалить 1 товар</h2>
+  <button onclick="removing.remove(); this.parentNode.close()">Удалить</button>
+</dialog>
+"""
+
+
+def serve(page, html):
+    page.route("**/*", lambda route: route.fulfill(
+        body='<meta charset="utf-8">' + html, content_type="text/html"))
+
+
+def test_regular_cart_two_skus(page):
+    serve(page, CART)
+    data = Storefront(page).read("regular")
+    first, second = data["items"]
+    assert first["sku_id"] == "101" and first["selected"] is False
+    assert second == {
+        "item_id": 111, "source_id": 2, "sku_id": "102", "quantity": 2,
+        "available": True, "selected": True, "seller": "Лавка", "name": "Кружка",
+        "options": "Цвет 102", "price_rub": 1234.5, "discount_rub": 265.5,
+        "delivery_rub": 56,
+    }
+    assert data["totals"] == {
+        "items_rub": 2469, "delivery_rub": 56, "discount_rub": None,
+        "total_rub": 2525,
+    }
+
+
+def test_waits_until_all_rows_loaded(page):
+    html = CART.replace(row("101", 1), "")
+    serve(page, html + "<script>setTimeout(() => document.body.insertAdjacentHTML("
+          f"'beforeend', {json.dumps(row('101', 1))}), 200)</script>")
+    data = Storefront(page).read("regular")
+    assert len(data["items"]) == 2
+
+
+@pytest.mark.parametrize("html", [
+    "<main>Загрузка…</main>",
+    CART.replace("из 2", "из 3"),
+    CART.replace("productSelect", "unknown"),
+])
+def test_unknown_or_partial_is_not_empty(page, html):
+    serve(page, html)
+    with pytest.raises(CartError):
+        Storefront(page).read("regular")
+
+
+def test_no_combo_does_not_read_regular_cart(page):
+    serve(page, CART + '<div class="ComboHeader_ComboHeader__cart">'
+          '<span class="ComboHeaderCart_Loader__spinner"></span></div>')
+    with pytest.raises(CartError, match="cart_unavailable"):
+        Storefront(page).read("combo")
+
+
+def test_empty_requires_explicit_site_message(page):
+    serve(page, "<h2>Корзина пуста</h2>")
+    assert Storefront(page).read("regular")["items"] == []
+
+
+def test_foreign_redirect_and_links_are_untrusted(page):
+    serve(page, CART.replace('href="/item/', 'href="https://other.invalid/item/'))
+    ui = Storefront(page)
+    assert all(item["item_id"] is None for item in ui.read("regular")["items"])
+
+    page.route("https://aliexpress.ru/cart", lambda route: route.fulfill(
+        status=302, headers={"Location": "http://aliexpress.ru/cart"}))
+    with pytest.raises(CartError):
+        ui.read("regular")
+
+
+def combo(html):
+    return f"""
+    <div class="ComboHeader_ComboHeader__cart">
+        <button onclick="cart.showModal()">Комбо-корзина</button>
+    </div>
+    <dialog id="cart"><h2>Комбо-корзина</h2>{html}</dialog>
+    {row('777', 3)}
+    """
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    data = {"id": "111", "sourceId": 2, "skuInfo": {
+        "priceList": [
+            {"skuId": "103", "skuPropIds": "81", "availQuantity": 3},
+            {"skuId": "104", "skuPropIds": "82", "availQuantity": 1},
+        ],
+        "propertyList": [{"name": "Цвет", "values": [
+            {"id": "81", "displayName": "Синий"}, {"id": "82", "displayName": "Красный"},
+        ]}],
+    }}
+
+    class Catalog:
+        def city(self, name):
+            return "city", "default"
+
+        def product_data(self, item_id, source_id, city, sku_id):
+            assert (item_id, source_id, city, sku_id) == (111, 2, "city", "103")
+            return data, 2
+
+    monkeypatch.setattr("aliexpress_ru_mcp.client.public_client", Catalog, raising=False)
+    return data
+
+
+@pytest.fixture
+def ui(page, monkeypatch, catalog):
+    monkeypatch.setattr(storefront, "identity", lambda page: ("authenticated", "A"))
+    return Storefront(page)
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+@pytest.mark.parametrize("operation", ["increment", "decrement", "select", "remove"])
+def test_targets_exact_sku_and_waits_for_change(ui, page, kind, operation):
+    cart_html = CART
+    if operation == "remove":
+        cart_html = CART.replace(row("102", 2, "checked"), row("102", 1, "checked"))
+    serve(page, cart_html if kind == "regular" else combo(cart_html))
+    assert ui.identity() == ("authenticated", "A")
+    first, second = ui.read(kind)["items"]
+    ui.act(kind, operation, second)
+    cart = page if kind == "regular" else page.locator("#cart")
+    assert cart.locator("[class*=ProductNumAction__quantity__]").all_inner_texts() == {
+        "increment": ["1", "3"], "decrement": ["1", "1"],
+        "select": ["1", "2"], "remove": ["1"],
+    }[operation]
+    boxes = cart.locator("input")
+    assert not boxes.first.is_checked()
+    if operation != "remove":
+        assert boxes.last.is_checked() == (operation != "select")
+    assert first["sku_id"] == "101" and second["sku_id"] == "102"
+
+
+@pytest.mark.parametrize("change", ["account", "heading", "duplicate", "price", "external"])
+def test_stale_dom_or_changed_account_stops_click(ui, page, monkeypatch, change):
+    serve(page, CART)
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    if change == "account":
+        monkeypatch.setattr(storefront, "identity", lambda page: ("authenticated", "B"))
+    elif change == "heading":
+        page.locator("h1").evaluate("e => e.textContent='Выбрано 1 из 45'")
+    elif change == "duplicate":
+        page.get_by_test_id("productImageLink").first.evaluate(
+            "e => e.href='/item/2_111.html?sku_id=102'")
+    elif change == "price":
+        page.locator("[class*=formattedPrice]").first.evaluate("e => e.textContent='3 ₽'")
+    else:
+        page.goto("https://other.invalid/cart")
+    page.evaluate("document.addEventListener('click', () => window.clicked=true)")
+    with pytest.raises(CartError):
+        ui.act("regular", "select", second)
+    assert not page.evaluate("window.clicked")
+
+
+def test_reorder_does_not_target_stale_index(ui, page):
+    serve(page, CART)
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    page.get_by_test_id("productContainer").first.evaluate(
+        "node => node.parentElement.append(node)")
+    ui.act("regular", "increment", second)
+    assert page.locator("[class*=ProductNumAction__quantity__]").all_inner_texts() == ["3", "1"]
+
+
+def axis(name, value, active=True):
+    return f"""
+    <div class="SnowSku_SkuPropertyItem__skuProp__x">
+        <span class="SnowSku_SkuPropertyItem__propName__x">{name}:</span>
+        <span class="SnowSku_SkuPropertyItem__propName__x">{value}</span>
+        <button data-testid="skuProp" class="SnowSku_SkuPropertyItem__option{
+            'Active' if active else ''}__x">{value}</button>
+    </div>
+    """
+
+
+def product(kind="regular", qty=1, stock=10, script="", active=True):
+    label = "В корзину" if kind == "regular" else "В комбо-корзину<br>325 ₽"
+    return f"""
+    <section class="HazeRoundedBox_HazeRoundedBox__box__x">
+    <section data-testid="HazeProductPrice">
+        <p>Осталось {stock} шт.</p>
+        <span class="HazeProductPrice__availQuantityText">Цена за 1 штуку</span>
+    </section>
+    <div class="HazeProductWebLikeShare__article__x">Артикул 111</div>
+    {axis("Цвет", "Синий", active)}
+    <div>{qty}<button data-testid="incrementBtn"></button></div>
+    <div class="HazeProductButtons_HazeProductButtons__wrap__x">
+        <button onclick="window.clicked='payment'">Купить сейчас</button>
+        <button data-testid="toCartBtn" onclick="window.clicked='add';this.innerText='В корзине'">{label}</button>
+    </div>
+    </section>
+    <script>{script}</script>
+    """
+
+
+NEW = {"item_id": 111, "source_id": 2, "sku_id": "103", "quantity": 1, "selected": False}
+
+
+def prepare_add(page, ui, html, kind="regular"):
+    serve(page, CART if kind == "regular" else combo(CART))
+    page.route("https://aliexpress.ru/item/**", lambda route: route.fulfill(
+        body='<meta charset="utf-8">' + html, content_type="text/html"))
+    ui.identity()
+    ui.read(kind)
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+def test_add_exact_variant_only(ui, page, kind):
+    prepare_add(page, ui, product(kind), kind)
+    ui.act(kind, "add", NEW)
+    assert page.url == "https://aliexpress.ru/item/2_111.html?sku_id=103"
+    assert page.evaluate("window.clicked") == "add"
+
+
+@pytest.mark.parametrize("html,code", [
+    (product(script="setTimeout(() => history.replaceState(null,'','?sku_id=109'),150)"),
+     "sku_unconfirmed"),
+    (product(script="history.replaceState(null,'','/item/111.html?sku_id=103')"), "sku_unconfirmed"),
+    (product(active=False), "sku_unconfirmed"),
+    (product(qty=2), "interface_changed"),
+    (product().replace('data-testid="incrementBtn"', ''), "interface_changed"),
+    (product(stock=0), "item_unavailable"),
+    (product("combo"), "interface_changed"),
+    (product().replace('Купить сейчас', 'В корзину').replace(
+        '<button onclick=', '<button data-testid="toCartBtn" onclick='), "interface_changed"),
+])
+def test_add_does_not_trust_requested_url_or_ambiguous_button(ui, page, html, code):
+    prepare_add(page, ui, html)
+    with pytest.raises(CartError, match=code):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
+
+
+def test_disabled_select_control_and_unknown_money(page):
+    html = CART.replace('<label data-testid="productSelect">',
+                        '<button disabled data-testid="productSelect">', 1).replace(
+                            '</label>', '</button>', 1)
+    html = html.replace("до 11 янв, 56 ₽", "до 11 янв")
+    serve(page, html)
+    item = Storefront(page).read("regular")["items"][0]
+    assert item["available"] is False
+    assert item["delivery_rub"] is None
+
+
+def test_hidden_empty_state_is_not_empty(page):
+    serve(page, '<h2 hidden>Корзина пуста</h2>')
+    with pytest.raises(CartError):
+        Storefront(page).read("regular")
+
+
+def test_challenge_redirect(page):
+    serve(page, "<script>history.replaceState(null,'','/_____tmd_____/punish')</script>")
+    with pytest.raises(CartError, match="challenge"):
+        Storefront(page).read("regular")
+
+
+def test_wrong_remove_dialog_is_not_confirmed(ui, page):
+    serve(page, CART.replace("Удалить 1 товар", "Удалить 2 товара"))
+    ui.identity()
+    first = ui.read("regular")["items"][0]
+
+    with pytest.raises(TimeoutError):
+        ui.act("regular", "remove", first)
+    assert page.get_by_test_id("productContainer").count() == 2
+
+
+@pytest.mark.parametrize("problem", [
+    "wrong_label", "duplicate_labels", "unknown_sku", "unknown_axis", "source", "item",
+    "wrong_button", "unknown_stock",
+])
+def test_url_with_requested_sku_is_insufficient(ui, page, catalog, problem):
+    html = product()
+    info = catalog["skuInfo"]
+    if problem == "wrong_label":
+        html = html.replace("Синий", "Красный")
+    elif problem == "duplicate_labels":
+        info["propertyList"][0]["values"][1]["displayName"] = "Синий"
+    elif problem == "unknown_sku":
+        info["priceList"][0]["skuId"] = "123"
+    elif problem == "unknown_axis":
+        info["priceList"][0]["skuPropIds"] += ",85"
+    elif problem == "source":
+        catalog["sourceId"] = 0
+    elif problem == "item":
+        catalog["id"] = "112"
+    elif problem == "wrong_button":
+        html = html.replace("Синий</button>", "Красный</button>")
+    elif problem == "unknown_stock":
+        del info["priceList"][0]["availQuantity"]
+    prepare_add(page, ui, html)
+    with pytest.raises(CartError, match="sku_unconfirmed"):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_match_every_active_axis(ui, page, catalog, valid):
+    info = catalog["skuInfo"]
+    info["propertyList"].append({"name": "Размер", "values": [{"id": "91", "name": "XL"}]})
+    for sku in info["priceList"]:
+        sku["skuPropIds"] += ",91"
+    prepare_add(page, ui, product() + axis("Размер", "XL" if valid else "XS"))
+    if valid:
+        ui.act("regular", "add", NEW)
+        assert page.evaluate("window.clicked") == "add"
+    else:
+        with pytest.raises(CartError, match="sku_unconfirmed"):
+            ui.act("regular", "add", NEW)
+        assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("state", ["valid", "other_article", "other_button", "out_of_stock"])
+def test_single_sku_needs_matching_article_and_no_options(ui, page, catalog, state):
+    catalog["skuInfo"] = {"propertyList": [], "priceList": [
+        {"skuId": "103", "availQuantity": 0 if state == "out_of_stock" else 3},
+    ]}
+    html = product().replace(axis("Цвет", "Синий"), "")
+    if state == "other_article":
+        html = html.replace("Артикул 111", "Артикул 1110")
+    elif state == "other_button":
+        html += axis("Размер", "XL", active=False)
+    prepare_add(page, ui, html)
+    if state == "valid":
+        ui.act("regular", "add", NEW)
+        assert page.evaluate("window.clicked") == "add"
+    else:
+        with pytest.raises(CartError, match="item_unavailable|sku_unconfirmed"):
+            ui.act("regular", "add", NEW)
+        assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("changed", ["account", "sku", "preexisting", "node", "swapped_dialog"])
+def test_untrusted_remove_confirmation_is_never_clicked(ui, page, monkeypatch, changed):
+    serve(page, CART)
+    ui.identity()
+    first = ui.read("regular")["items"][0]
+    if changed == "account":
+        monkeypatch.setattr(storefront, "identity", lambda page: (
+            "authenticated", "B" if page.locator("dialog[open]").count() else "A"))
+    elif changed == "swapped_dialog":
+        def swap(page):
+            if page.locator("dialog[open]").count():
+                page.evaluate("""() => {
+                    const modal = document.querySelector("dialog");
+                    const copy = modal.cloneNode(true);
+                    copy.querySelector("button").onclick = () => window.clicked=true;
+                    modal.replaceWith(copy);
+                }""")
+            return "authenticated", "A"
+        monkeypatch.setattr(storefront, "identity", swap)
+    elif changed == "preexisting":
+        page.evaluate("document.getElementById('confirm').show()")
+    else:
+        replacement = ("node.querySelector('a').href='/item/2_111.html?sku_id=905'"
+                       if changed == "sku" else "node.replaceWith(node.cloneNode(true))")
+        page.get_by_test_id("productRemoveButton").first.evaluate(
+            "b => b.addEventListener('click', () => {const node=b.parentNode;" + replacement + "})")
+    page.evaluate("() => {document.querySelector('dialog button').onclick=() => window.clicked=true}")
+    with pytest.raises((RuntimeError, CartError, TimeoutError)):
+        ui.act("regular", "remove", first)
+    assert not page.evaluate("window.clicked")
+
+
+def test_debounced_selection_survives_navigation(ui, page):
+    serve(page, CART + """<script>
+        const box = document.querySelectorAll('input')[1];
+        box.addEventListener('change', () => setTimeout(() => localStorage.saved='yes',350));
+        if (localStorage.saved) {
+            box.checked=false;
+            document.querySelector('h1').innerText='Выбрано 0 из 2';
+        }
+    </script>""")
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    ui.act("regular", "select", second)
+    assert ui.read("regular")["items"][1]["selected"] is False
+
+
+def test_public_client_is_shared_and_uses_no_account_browser(monkeypatch):
+    from aliexpress_ru_mcp import client
+
+    monkeypatch.setattr(client, "_public", None, raising=False)
+    monkeypatch.setattr(client, "AliexpressClient", object)
+    assert client.public_client() is client.public_client()
+
+
+@pytest.mark.parametrize("inner,aria,allowed", [
+    ('<img alt="">', "", True),
+    ('<img alt="Красный">', "", False),
+    ('Синий<img alt="Красный">', "Синий", False),
+    ('<img alt="Синий">', "Красный", False),
+])
+def test_active_button_image_and_accessible_name(ui, page, inner, aria, allowed):
+    html = product().replace("Синий</button>", inner + "</button>").replace(
+        'data-testid="skuProp"', f'data-testid="skuProp" aria-label="{aria}"')
+    prepare_add(page, ui, html)
+    if allowed:
+        ui.act("regular", "add", NEW)
+        assert page.evaluate("window.clicked") == "add"
+    else:
+        with pytest.raises(CartError, match="sku_unconfirmed"):
+            ui.act("regular", "add", NEW)
+        assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("result", ["saved", "failed", "pending"])
+def test_awaits_post_click_write_after_preexisting_network_idle(ui, page, monkeypatch, result):
+    if result != "pending":
+        monkeypatch.setattr(storefront, "_TIMEOUT", 2500)
+    serve(page, CART + """<script>
+        document.querySelectorAll('input')[1].addEventListener('change', () => {
+            setTimeout(() => fetch('/save', {method: 'POST'})
+                .then(() => window.saved=true, () => window.saved=false), 350);
+            setTimeout(() => fetch('/release'), 1000);
+        });
+    </script>""")
+    requests = []
+    page.route("**/save", lambda route: requests.append(route))
+
+    def release(route):
+        if result == "saved":
+            requests[0].fulfill(body="ok")
+        elif result == "failed":
+            requests[0].abort()
+        route.fulfill(body="ok")
+
+    page.route("**/release", release)
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    page.wait_for_load_state("networkidle")
+    if result != "pending":
+        ui.act("regular", "select", second)
+        assert page.evaluate("window.saved") is (result == "saved")
+    else:
+        with pytest.raises(TimeoutError):
+            ui.act("regular", "select", second)
+        requests[0].abort()
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("operation", ["increment", "remove", "add"])
+def test_deadline_rechecked_after_page_or_dialog_load(ui, page, monkeypatch, operation):
+    from aliexpress_ru_mcp import cart as api
+
+    if operation == "add":
+        prepare_add(page, ui, product())
+        item = NEW
+    else:
+        serve(page, CART)
+        ui.identity()
+        item = ui.read("regular")["items"][0]
+    ui.deadline = 42
+
+    def now():
+        if operation == "remove" and not page.locator("dialog[open]").count():
+            return 41
+        if operation == "add" and "/item/" not in page.url:
+            return 41
+        return 42
+
+    monkeypatch.setattr(api, "monotonic", now, raising=False)
+    with pytest.raises(CartError, match="deadline_exceeded"):
+        ui.act("regular", operation, item)
+    if operation == "add":
+        assert not page.evaluate("window.clicked")
+    else:
+        assert page.locator("[class*=ProductNumAction__quantity__]").all_inner_texts() == ["1", "2"]
+
+
+def test_recommendation_is_never_an_add_target(ui, page):
+    html = product("combo") + '<aside><button onclick="window.clicked=true">В корзину</button></aside>'
+    prepare_add(page, ui, html)
+    with pytest.raises(CartError, match="interface_changed"):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("change", ["label", "aria", "quantity", "ownership"])
+def test_recheck_purchase_section_after_trial_click(ui, page, monkeypatch, change):
+    from playwright.sync_api import ElementHandle
+
+    click = ElementHandle.click
+
+    def mutate(button, **kwargs):
+        result = click(button, **kwargs)
+        if kwargs.get("trial"):
+            button.evaluate({
+                "label": "b => b.innerText='Купить сейчас'",
+                "aria": "b => {b.setAttribute('aria-label','В корзину'); b.innerText='Купить сейчас'}",
+                "quantity": """b => document.querySelector(
+                    '[data-testid=incrementBtn]').parentElement.firstChild.data='2'""",
+                "ownership": "b => document.body.append(b)",
+            }[change])
+        return result
+
+    monkeypatch.setattr(ElementHandle, "click", mutate)
+    prepare_add(page, ui, product())
+    with pytest.raises(CartError, match="interface_changed"):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
