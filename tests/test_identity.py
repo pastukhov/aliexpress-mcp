@@ -170,7 +170,8 @@ def test_duplicate_name_is_not_a_valid_identity(page):
 
 
 @pytest.mark.parametrize("persistent", [False, True])
-def test_account_navigation_timeout_retries_once(page, monkeypatch, persistent):
+@pytest.mark.parametrize("operation", ["status", "identity"])
+def test_account_navigation_timeout_retries_once(page, monkeypatch, persistent, operation):
     identity.begin_login()
     calls = []
     goto = type(page).goto
@@ -187,8 +188,41 @@ def test_account_navigation_timeout_retries_once(page, monkeypatch, persistent):
 
     monkeypatch.setattr(type(page), "goto", short_navigation)
     page.context.route("**/*", respond)
-    assert identity.identity(page)[0] == ("unknown" if persistent else "authenticated")
+    result = identity.status(page) if operation == "status" else identity.identity(page)[0]
+    assert result == ("unknown" if persistent else "authenticated")
     assert [url for _, url, _ in calls] == [identity.ACCOUNT] * 2
     assert calls[0][0] is not calls[1][0]
     assert sum(timeout for _, _, timeout in calls) < 30_000
     assert page.context.pages == [page]
+
+
+@pytest.mark.parametrize("code,expected", [(503, "authenticated"), (403, "unknown"), (429, "unknown")])
+def test_account_rejects_error_documents(page, code, expected):
+    calls = []
+
+    def respond(route):
+        calls.append(route.request.method)
+        route.fulfill(status=code if len(calls) == 1 else 200, content_type="text/html", body=CARD)
+
+    page.context.route(identity.ACCOUNT, respond)
+    assert identity.status(page) == expected
+    assert calls == ["GET"] * (2 if code == 503 else 1)
+
+
+@pytest.mark.parametrize("operation", ["status", "identity"])
+def test_account_recovers_network_change(page, monkeypatch, operation):
+    identity.begin_login()
+    serve(page, CARD)
+    calls = []
+    goto = type(page).goto
+
+    def navigate(tab, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise identity.Error("net::ERR_NETWORK_CHANGED")
+        return goto(tab, url, **kwargs)
+
+    monkeypatch.setattr(type(page), "goto", navigate)
+    result = identity.status(page) if operation == "status" else identity.identity(page)[0]
+    assert result == "authenticated"
+    assert calls == [identity.ACCOUNT] * 2

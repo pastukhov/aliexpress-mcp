@@ -60,10 +60,11 @@ trusted clients, as they can read and change the signed-in cart.
    Only `ok` with an empty `items` list confirms an empty cart. Missing amounts
    are unknown. Use the site's totals for the selection, counting delivery once.
 
-The server opens the Choice cart directly. If the connection resets or
-closes or the page returns HTTP 502, 503 or 504, it retries the page load
-once. This retry never repeats a cart action. If the page does not confirm
-the cart state, `get_cart()` reports `cart_unavailable` for that cart.
+The server opens the Choice cart directly. For account and cart reads it
+allows 10 seconds per navigation. After a network change, dropped connection,
+timeout or HTTP 502–504, it retries the read once in a new tab. It never
+replays a cart action. If a change returns `outcome_unknown`, check
+`get_cart()` before deciding whether another change is needed.
 
 After login, Chrome uses the same profile with the offscreen Ozone backend.
 Only manual sign-in needs a desktop. On the standalone `/minicart?cart_type=1`

@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Error, TimeoutError
 
+from .navigation import read_once
+
 ACCOUNT = "https://aliexpress.ru/account"
 _SETTINGS = "https://aliexpress.ru/settings"
 _CARD = "a[href='/settings'][class*='RedUserInfo_RedUserInfo__nameCard']:visible"
 _NAME = "[class*='RedUserInfo_Card__text__']:not([class*='RedUserInfo_Card__subText__']):visible"
 _EXIT = "[class*='UserSettingsMenu_MenuItem__text']:visible"
 _WAIT = 6.0
-_ACCOUNT_TIMEOUT_MS = 10_000
 
 
 def state_dir() -> Path:
@@ -67,18 +68,6 @@ def login_complete(page) -> bool:
     return False
 
 
-def _visit(page, url) -> tuple[str, str | None]:
-    try:
-        page.goto(url, wait_until="domcontentloaded")
-    except Error as exc:
-        # Retry only a failed read of the account page, never a cart action.
-        if url != ACCOUNT or not re.search(r"net::ERR_CONNECTION_(RESET|CLOSED)\b", exc.message):
-            raise
-        page.wait_for_timeout(250)
-        page.goto(url, wait_until="domcontentloaded")
-    return _inspect(page)
-
-
 def _inspect(page) -> tuple[str, str | None]:
     deadline = monotonic() + _WAIT
     while True:
@@ -104,28 +93,25 @@ def _inspect(page) -> tuple[str, str | None]:
 
 
 def status(page) -> str:
-    return _visit(page, ACCOUNT)[0]
+    try:
+        return _probe_account(page)[0]
+    except Error:
+        return "unknown"
 
 
 def _probe_account(page) -> tuple[str, str | None]:
-    # A stalled navigation can abort the next goto in the same tab. Retry
-    # only the account read in a fresh tab, never the surrounding cart action.
     for attempt in range(2):
         probe = page.context.new_page()
         try:
-            probe.goto(ACCOUNT, wait_until="domcontentloaded", timeout=_ACCOUNT_TIMEOUT_MS)
-        except Error as exc:
-            transient = isinstance(exc, TimeoutError) or re.search(
-                r"net::ERR_CONNECTION_(RESET|CLOSED)\b", exc.message)
-            if attempt or not transient:
-                raise
-            if probe.url not in ("about:blank", ACCOUNT, "chrome-error://chromewebdata/"):
-                raise
-        else:
-            return _inspect(probe)
+            response = read_once(probe, ACCOUNT)
+            if response is not None:
+                if not response.ok:
+                    return "unknown", None
+                return _inspect(probe)
         finally:
             probe.close()
-        page.wait_for_timeout(250)
+        if not attempt:
+            page.wait_for_timeout(250)
     return "unknown", None
 
 
@@ -146,7 +132,8 @@ def identity(page) -> tuple[str, str | None]:
 
 
 def logout(page) -> str:
-    result, _ = _visit(page, _SETTINGS)
+    page.goto(_SETTINGS, wait_until="domcontentloaded")
+    result, _ = _inspect(page)
     if result != "authenticated":
         return result
     control = _exit_control(page)
