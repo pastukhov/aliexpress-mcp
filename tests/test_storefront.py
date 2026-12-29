@@ -24,6 +24,7 @@ def browser():
 @pytest.fixture
 def page(browser, monkeypatch):
     monkeypatch.setattr(storefront, "_TIMEOUT", 800)
+    monkeypatch.setattr(storefront, "_SELECT_WAIT", 0.6)
     context = browser.new_context(offline=True, service_workers="block")
     try:
         yield context.new_page()
@@ -750,3 +751,72 @@ def test_choice_remove_modal(ui, page):
     item, = ui.read("combo")["items"]
     ui.act("combo", "remove", item)
     assert not page.locator('[class*=ProductNumAction__count__]').count()
+
+
+def test_regular_single_unit_offer_without_quantity_picker(ui, page):
+    html = product().replace('<div>1<button data-testid="incrementBtn"></button></div>', '')
+    prepare_add(page, ui, html)
+    ui.act("regular", "add", NEW)
+    assert page.evaluate("window.clicked") == "add"
+
+
+@pytest.mark.parametrize("replacement", [
+    '<input type="number" value="2">', '<div role="spinbutton">2</div>',
+    '<div>2<button>+</button></div>', '<button data-testid="decrementBtn">-</button>',
+])
+def test_regular_unknown_quantity_controls_block_add(ui, page, replacement):
+    html = product().replace('<div>1<button data-testid="incrementBtn"></button></div>', replacement)
+    prepare_add(page, ui, html)
+    with pytest.raises(CartError, match="interface_changed"):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
+
+
+def test_wait_for_debounced_regular_selection(ui, page, monkeypatch):
+    monkeypatch.setattr(storefront, "_TIMEOUT", 4500)
+    monkeypatch.setattr(storefront, "_SELECT_WAIT", 3.0)
+    serve(page, CART + """<script>
+        document.querySelectorAll('input')[1].addEventListener('change', () => {
+            fetch('/metrics', {method: 'POST'});
+            setTimeout(() => fetch('/api/cart/select', {method: 'POST'})
+                .then(() => window.persisted = true), 1900);
+        });
+    </script>""")
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    ui.act("regular", "select", second)
+    assert page.evaluate("window.persisted") is True
+
+
+def test_regular_remove_kit_dialog(ui, page):
+    html = CART.replace('<dialog id="confirm">', '<div id="confirm" class="red-ali-kit_Modal__content__x" hidden>')
+    html = html.replace("</dialog>", "</div>").replace(".showModal()", ".hidden=false")
+    html = html.replace("this.parentNode.close()", "this.parentNode.hidden=true")
+    serve(page, html)
+    ui.identity()
+    first = ui.read("regular")["items"][0]
+    ui.act("regular", "remove", first)
+    assert page.get_by_test_id("productContainer").count() == 1
+
+
+def test_cart_onboarding_backdrop_dismissed_before_rechecking_target(ui, page):
+    serve(page, CART + """
+        <div class="ShipToHeaderItem_Tooltip__tooltipContent__x">Вы находитесь в городе?</div>
+        <div class="OnboardingContextWidget_Overlay__overlay__x"
+             style="position:fixed;inset:0" onclick="this.remove()"></div>""")
+    ui.identity()
+    first = ui.read("regular")["items"][0]
+    assert page.locator("[class*=OnboardingContextWidget]").count() == 1
+    ui.act("regular", "increment", first)
+    assert page.locator("[class*=ProductNumAction__quantity__]").all_inner_texts() == ["2", "2"]
+
+
+def test_cart_never_clicks_unrecognized_overlay(ui, page):
+    serve(page, CART + """
+        <div class="OnboardingContextWidget_Overlay__overlay__x"
+             style="position:fixed;inset:0" onclick="window.clicked=true"></div>""")
+    ui.identity()
+    first = ui.read("regular")["items"][0]
+    with pytest.raises(CartError, match="interface_changed"):
+        ui.act("regular", "increment", first)
+    assert not page.evaluate("window.clicked")

@@ -206,7 +206,7 @@ Any MCP client (`claude_desktop_config.json`, `.mcp.json`, …):
   a shown price can fall outside the window (see "What the numbers mean on the public storefront").
 - Reviews come 10 per request; the star filter takes one star value at a time.
 - Cart tools depend on the site's interface. A missing combo cart or ambiguous
-  controls can make a cart unavailable. Regular cart changes and logout have offline
+  controls can make a cart unavailable. Logout has offline
   test coverage only. No checkout, payment, coupon redemption, address changes,
   messages or order history.
 

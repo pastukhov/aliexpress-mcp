@@ -14,6 +14,7 @@ from .cart import CartError, check_deadline, snapshot
 from .identity import identity
 
 _TIMEOUT = 6_000
+_SELECT_WAIT = 3.0
 
 # Capture all fields together: a React update between independent locator reads
 # could otherwise associate the price or checked state with a different SKU.
@@ -225,15 +226,19 @@ def _rendered_options(page, item_id):
 
 
 @contextmanager
-def _watch_writes(page):
+def _watch_writes(page, *, selection=False):
     # The checkbox changes before persistence starts. A page may have reached
     # networkidle before the click, so watch only new requests, never bodies.
     pending = set()
     last_finished = 0.0
+    selection_started = False
 
     def started(request):
+        nonlocal selection_started
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             pending.add(request)
+            if selection and urlsplit(request.url).path.rstrip("/").endswith("/cart/select"):
+                selection_started = True
 
     def finished(request):
         nonlocal last_finished
@@ -247,7 +252,10 @@ def _watch_writes(page):
     try:
         yield
         start = monotonic()
-        while pending or monotonic() < max(start + 0.6, last_finished + 0.15):
+        # AliExpress debounces regular cart selection for about two seconds.
+        # Early analytics requests must not release the wait for the real save.
+        while (pending or monotonic() < max(start + 0.6, last_finished + 0.15)
+               or (selection and not selection_started and monotonic() < start + _SELECT_WAIT)):
             if monotonic() - start >= _TIMEOUT / 1000:
                 raise TimeoutError("cart write not settled")
             page.wait_for_timeout(50)
@@ -394,9 +402,13 @@ class Storefront:
             raise CartError("item_unavailable")
         quantities = box.get_by_test_id("incrementBtn").evaluate_all(
             "nodes => nodes.map(n => n.parentElement.innerText.trim())")
-        if not quantities and kind == "combo":
+        if not quantities:
             unit = card.get_by_text("Цена за 1 штуку", exact=True)
-            if (unit.count() != 1 or not unit.is_visible()
+            # Some single-unit listings have no picker. A renamed counter
+            # with a numeric value next to a button is still a picker.
+            counter = box.locator("button").evaluate_all(
+                r"nodes => nodes.some(n => /^[-+−]?\s*\d+\s*[-+−]?$/.test(n.parentElement.innerText.trim()))")
+            if (counter or unit.count() != 1 or not unit.is_visible()
                     or box.locator('input[type=number], [role=spinbutton], [data-testid=decrementBtn]').count()):
                 raise CartError("interface_changed")
         elif quantities != ["1"]:
@@ -413,6 +425,22 @@ class Storefront:
             raise CartError("interface_changed")
         return button
 
+    def _dismiss_city_hint(self):
+        # Only the blank backdrop. Never accept a city or click through a modal.
+        overlay = self.page.locator("div[class*=OnboardingContextWidget_Overlay__overlay__]:visible")
+        if not overlay.count():
+            return
+        hint = self.page.locator("[class*=ShipToHeaderItem_Tooltip__tooltipContent__]:visible").filter(
+            has_text=re.compile(r"^\s*Вы находитесь в\s"))
+        if overlay.count() != 1 or hint.count() != 1 or self._dialogs().count():
+            raise CartError("interface_changed")
+        backdrop = overlay.element_handle(timeout=_TIMEOUT)
+        if not backdrop.evaluate("n => !n.children.length && !n.innerText.trim()"):
+            raise CartError("interface_changed")
+        check_deadline(self.deadline)
+        backdrop.click(position={"x": 10, "y": 10}, timeout=_TIMEOUT)
+        overlay.wait_for(state="hidden", timeout=_TIMEOUT)
+
     def _cart_dialogs(self, kind):
         return int(kind == "combo" and self._cart_path == "/top")
 
@@ -427,6 +455,8 @@ class Storefront:
                 raise CartError("revision_conflict")
             return None, self._product(kind, row)
         self._guard()
+        if kind == "regular":
+            self._dismiss_city_hint()
         target = self._target(kind, row)
         if kind == "combo" and self._cart_path == "/minicart":
             group = '[class*=ChoiceCartProductList_ProductNumAction__container__]'
@@ -451,9 +481,7 @@ class Storefront:
 
     def _dialogs(self):
         dialogs = self.page.locator('dialog[open]:visible, [role=dialog]:visible')
-        if self._cart_path == "/minicart":
-            dialogs = dialogs.or_(self.page.locator('[class*=red-ali-kit_Modal__content__]:visible'))
-        return dialogs
+        return dialogs.or_(self.page.locator('[class*=red-ali-kit_Modal__content__]:visible'))
 
     def _confirm(self, kind, row, target):
         dialog = self._dialogs().filter(has=self.page.get_by_text("Удалить 1 товар", exact=True))
@@ -478,7 +506,7 @@ class Storefront:
         except Error:
             raise CartError("interface_changed") from None
         # Once the click starts, propagate unexpected failures for readback.
-        with _watch_writes(self.page):
+        with _watch_writes(self.page, selection=kind == "regular" and operation == "select"):
             self._click(kind, operation, row, target, control)
 
     def _click(self, kind, operation, row, target, control):
