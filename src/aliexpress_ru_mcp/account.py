@@ -51,7 +51,10 @@ def _browser(path, headless):
 
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(
-            path, channel="chrome", headless=headless, locale="ru-RU",
+            # Keep the same Chrome mode as manual login. On Linux the Ozone
+            # backend renders offscreen without a desktop or a second profile.
+            path, channel="chrome", headless=False, locale="ru-RU",
+            args=["--ozone-platform=headless"] if headless else [],
             accept_downloads=False,
         )
         try:
