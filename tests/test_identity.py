@@ -167,3 +167,28 @@ def test_duplicate_name_is_not_a_valid_identity(page):
     identity.begin_login()
     serve(page, CARD.replace("Example", 'A</span><span class="RedUserInfo_Card__text__b">B'))
     assert identity.identity(page) == ("unknown", None)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_account_navigation_timeout_retries_once(page, monkeypatch, persistent):
+    identity.begin_login()
+    calls = []
+    goto = type(page).goto
+
+    def short_navigation(probe, url, **kwargs):
+        calls.append((probe, url, kwargs.get("timeout", 30_000)))
+        if persistent or len(calls) == 1:
+            kwargs["timeout"] = 200
+        return goto(probe, url, **kwargs)
+
+    def respond(route):
+        if not persistent and len(calls) == 2:
+            route.fulfill(content_type="text/html", body=CARD)
+
+    monkeypatch.setattr(type(page), "goto", short_navigation)
+    page.context.route("**/*", respond)
+    assert identity.identity(page)[0] == ("unknown" if persistent else "authenticated")
+    assert [url for _, url, _ in calls] == [identity.ACCOUNT] * 2
+    assert calls[0][0] is not calls[1][0]
+    assert sum(timeout for _, _, timeout in calls) < 30_000
+    assert page.context.pages == [page]
