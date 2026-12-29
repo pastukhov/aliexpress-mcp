@@ -1,0 +1,54 @@
+name: Auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # CI may already have finished while the PR was a draft or closed.
+  pull_request_target:
+    branches: [main]
+    types: [ready_for_review, reopened]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Privileged job. Never check out PR code or consume CI artifacts.
+      - name: Squash trusted PRs subject to required checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" |
+            jq -r --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              --arg owner "$GITHUB_REPOSITORY_OWNER" --arg number "$PR_NUMBER" '
+              map(select(
+                .state == "open" and .draft == false and .base.ref == "main" and
+                .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+                .head.sha == $sha and .auto_merge == null and
+                ($number == "" or (.number | tostring) == $number) and
+                (.user.login == $owner or
+                 (.user.login == "dependabot[bot]" and .user.id == 49699333))
+              )) | if length == 1 then .[0].number else empty end')
+          if [[ -n "$pr" ]]; then
+            gh pr merge "$pr" --repo "$GITHUB_REPOSITORY" --match-head-commit "$HEAD_SHA" --auto --squash
+          fi
