@@ -589,7 +589,8 @@ def test_combo_link_and_explicit_empty_state(page, href):
     assert page.url == MINICART
     assert data["items"] == []
     assert all(value is None for value in data["totals"].values())
-    with pytest.raises(CartError, match="cart_unavailable"):
+    page.locator("span").first.evaluate("n => n.remove()")
+    with pytest.raises(CartError, match="revision_conflict"):
         ui.act("combo", "add", NEW)
     assert page.url == MINICART
 
@@ -611,3 +612,141 @@ def test_combo_link_must_identify_the_right_cart(page, href):
     with pytest.raises(CartError, match="cart_unavailable"):
         Storefront(page).read("combo")
     assert page.url == "https://aliexpress.ru/top"
+
+
+def choice_product():
+    return product("combo").replace('<div>1<button data-testid="incrementBtn"></button></div>', '')
+
+
+def test_add_one_to_verified_empty_minicart(page, ui):
+    serve_minicart(page, EMPTY_COMBO)
+    page.route("https://aliexpress.ru/item/**", lambda route: route.fulfill(
+        body='<meta charset="utf-8">' + choice_product(), content_type="text/html"))
+    ui.identity()
+    ui.read("combo")
+    ui.act("combo", "add", NEW)
+    assert page.evaluate("window.clicked") == "add"
+
+
+@pytest.mark.parametrize("html", [
+    choice_product().replace("Цена за 1 штуку", "Цена за 2 штуки"),
+    choice_product().replace("Цена за 1 штуку", '<input type="number" value="2">Цена за 1 штуку'),
+])
+def test_require_single_unit_choice_product(ui, page, html):
+    prepare_add(page, ui, html, "combo")
+    with pytest.raises(CartError):
+        ui.act("combo", "add", NEW)
+    assert not page.evaluate("window.clicked")
+
+
+def test_add_does_not_wait_for_unrelated_assets(ui, page, monkeypatch):
+    from playwright.sync_api import Page
+    goto = Page.goto
+
+    def navigate(self, url, **kwargs):
+        if "/item/" in url:
+            kwargs["timeout"] = 1500
+        return goto(self, url, **kwargs)
+
+    monkeypatch.setattr(Page, "goto", navigate)
+    prepare_add(page, ui, choice_product() + '<img src="/slow.png">', "combo")
+    page.route("**/slow.png", lambda route: None)
+    ui.act("combo", "add", NEW)
+    assert page.evaluate("window.clicked") == "add"
+
+
+def choice_row(qty=1):
+    href = "/item/111.html?sku_id=101"
+    return f"""
+    <span class="ChoiceCartProductListTopSelect__itemsCount__a">Выбрано 1 из 1</span>
+    <div class="ComboHeaderCart_OrderInfo__row__x">1 товар<br>150 ₽</div>
+    <div class="ChoiceCartProductList_ChoiceCartProductList__container__x">
+      <div class="ChoiceCartProductList_ProductCard__container__x">
+        <label class="choice-checkbox_ChoiceCheckbox__root__x"><input type=checkbox checked></label>
+        <a class="ChoiceCartProductList_ProductCard__pictureWrap__x" href="{href}"></a>
+        <a class="ChoiceCartProductList_ProductCard__textContainer__x" href="{href}">
+          <span class="ChoiceCartProductList_ProductCard__productTitle__x">Наклейки</span>
+          <span class="ChoiceCartProductList_ProductCard__productTitle__x">Red</span>
+        </a>
+        <div class="ChoiceCartProductList_ProductCardActions__price__x">150 ₽</div>
+        <s class="ChoiceCartProductList_ProductCardActions__secondPrice__x">200 ₽</s>
+        <div class="ChoiceCartProductList_ProductNumAction__container__x">
+          <button onclick="window.clicked='left'"><svg class="TrashBin__icon"></svg></button>
+          <span class="ChoiceCartProductList_ProductNumAction__count__x">{qty}</span>
+          <button onclick="this.previousElementSibling.innerText='2'"><svg><path d="M17 3a1 1 0 10-2 0v12H3a1 1 0 100 2h12v12a1 1 0 102 0V17h12a1 1 0 100-2H17V3z"/></svg></button>
+        </div>
+      </div>
+    </div>"""
+
+
+def test_choice_increment_exact_sku(ui, page):
+    serve_minicart(page, choice_row())
+    ui.identity()
+    data = ui.read("combo")
+    item, = data["items"]
+    assert item["sku_id"] == "101" and item["item_id"] == 111
+    assert (item["selected"], item["quantity"], item["options"]) == (True, 1, "Red")
+    assert item["price_rub"] == 150 and data["totals"]["items_rub"] == 150
+    ui.act("combo", "increment", item)
+    assert page.locator('[class*=ProductNumAction__count__]').inner_text() == "2"
+    assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("html", [choice_row().replace("из 1", "из 2"),
+                                   choice_row().replace("sku_id=101", "sku_id=102", 1),
+                                   choice_row() + EMPTY_COMBO])
+def test_choice_reject_partial_rows(ui, page, html):
+    serve_minicart(page, html)
+    with pytest.raises(CartError):
+        ui.read("combo")
+
+
+def test_wait_for_choice_totals(ui, page):
+    html = choice_row().replace("ComboHeaderCart_OrderInfo__row__x", "pending")
+    serve_minicart(page, html + """<script>setTimeout(() => {
+        document.querySelector('.pending').className='ComboHeaderCart_OrderInfo__row__x'
+    }, 250)</script>""")
+    assert ui.read("combo")["totals"]["items_rub"] == 150
+
+
+def test_choice_decrement(ui, page):
+    html = choice_row(2).replace('class="TrashBin__icon"></svg>',
+        '><path d="M4 16a1 1 0 011-1h26"/></svg>').replace(
+        "window.clicked='left'", "this.nextElementSibling.innerText='1'")
+    serve_minicart(page, html)
+    ui.identity()
+    item, = ui.read("combo")["items"]
+    ui.act("combo", "decrement", item)
+    assert page.locator('[class*=ProductNumAction__count__]').inner_text() == "1"
+
+
+def test_choice_trash_and_minus_are_not_interchangeable(ui, page):
+    serve_minicart(page, choice_row(2))
+    ui.identity()
+    item, = ui.read("combo")["items"]
+    with pytest.raises(CartError):
+        ui.act("combo", "decrement", item)
+    assert not page.evaluate("window.clicked")
+
+
+def test_choice_remove_direct(ui, page):
+    html = choice_row().replace("window.clicked='left'", "this.closest('[class*=ProductCard__container__]').remove()")
+    serve_minicart(page, html)
+    ui.identity()
+    item, = ui.read("combo")["items"]
+    ui.act("combo", "remove", item)
+    assert not page.locator('[class*=ProductNumAction__count__]').count()
+
+
+def test_choice_remove_modal(ui, page):
+    html = choice_row().replace("window.clicked='left'", "document.getElementById('ask').hidden=false")
+    serve_minicart(page, html + """
+        <div class="red-ali-kit_Modal__content__x" id="ask" hidden>
+          <h3>Удалить 1&nbsp;товар</h3>
+          <button>Оставить</button>
+          <button onclick="document.querySelector('[class*=ProductCard__container__]').remove()">Удалить</button>
+        </div>""")
+    ui.identity()
+    item, = ui.read("combo")["items"]
+    ui.act("combo", "remove", item)
+    assert not page.locator('[class*=ProductNumAction__count__]').count()
