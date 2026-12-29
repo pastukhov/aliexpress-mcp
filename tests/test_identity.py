@@ -126,3 +126,44 @@ def test_login_redirect(page, redirect, expected):
     page.context.route("**/*", handle)
     assert identity.status(page) == expected
     assert not identity.login_complete(page)
+
+
+@pytest.mark.parametrize("initial", ["", "&nbsp;"])
+def test_account_name_arrives_after_visible_card(page, initial):
+    identity.begin_login()
+    serve(page, CARD)
+    expected = identity.identity(page)
+    assert expected[0] == "authenticated"
+    serve(page, CARD.replace("Example", initial) + """
+        <script>setTimeout(() => document.querySelector("span").textContent = "Example", 120)</script>""")
+    assert identity.identity(page) == expected
+
+
+@pytest.mark.parametrize("failure,expected,attempts", [
+    ("connectionreset", "authenticated", 2),
+    ("connectionclosed", "authenticated", 2),
+    ("blockedbyclient", "unknown", 1),
+    ("persistent", "unknown", 2),
+])
+def test_account_navigation_retry_is_bounded(page, failure, expected, attempts):
+    identity.begin_login()
+    calls = []
+
+    def respond(route):
+        calls.append(route.request.url)
+        if failure == "persistent":
+            return route.abort("connectionreset")
+        if len(calls) == 1:
+            return route.abort(failure)
+        route.fulfill(content_type="text/html", body=CARD)
+
+    page.context.route("**/*", respond)
+    assert identity.identity(page)[0] == expected
+    assert calls == [identity.ACCOUNT] * attempts
+    assert page.context.pages == [page]
+
+
+def test_duplicate_name_is_not_a_valid_identity(page):
+    identity.begin_login()
+    serve(page, CARD.replace("Example", 'A</span><span class="RedUserInfo_Card__text__b">B'))
+    assert identity.identity(page) == ("unknown", None)

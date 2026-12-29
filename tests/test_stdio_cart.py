@@ -40,7 +40,10 @@ def offline_browser(path, headless):
         </script>""",
     }
 
+    account_reads = 0
+
     def intercept(route):
+        nonlocal account_reads
         if route.request.url == "https://aliexpress.ru/save-quantity" and route.request.method == "POST":
             _store["units"] = int(route.request.post_data)
             return route.fulfill(status=204)
@@ -48,6 +51,13 @@ def offline_browser(path, headless):
         if html is None:
             route.abort()
         else:
+            if route.request.url == "https://aliexpress.ru/account":
+                account_reads += 1
+                # The check after reading the regular cart must wait for the name.
+                if account_reads == 2:
+                    html = CARD.replace("Example", "&nbsp;") + """
+                        <script>setTimeout(() => document.querySelector("span").textContent =
+                            "private-account-name", 150)</script>"""
             html = html.replace("__UNITS__", str(_store["units"]))
             route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + html)
 
