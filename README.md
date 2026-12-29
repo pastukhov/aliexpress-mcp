@@ -225,6 +225,28 @@ uv venv && uv pip install -e '.[dev]'
 .venv/bin/pytest -m live    # end-to-end over MCP stdio against live aliexpress.ru (Russian IP)
 ```
 
+### Live cart regression
+
+Sign in with `login()` using the dedicated Chrome profile. From the repository
+root with the editable install above, run
+
+```bash
+.venv/bin/python tests/cart_cycle.py --live
+```
+
+This temporarily changes **real carts**. Avoid concurrent edits. The script
+starts MCP over stdio, adds one regular and two Choice products, checks
+quantities (1 → 2 → 1), selection and batch switching, and reads both carts
+after each write. It restarts MCP with a populated Choice cart and compares
+both final revisions with the originals. It never checks out.
+
+Success prints `PASS: both carts restored` and exits with code 0. On failure,
+cleanup attempts to remove only confirmed test lines. Inspect both carts
+after a transport failure, an unconfirmed addition or an interrupted run.
+A pre-existing test product stops the run before writes. Replace unavailable
+variants in `REGULAR`, `COMBO_A` and `COMBO_B` in the script. Neither pytest
+(including `pytest -m live`) nor CI invokes this command.
+
 ## Disclaimer
 
 Not affiliated with AliExpress or Alibaba Group. Intended for personal price
