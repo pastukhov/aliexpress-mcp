@@ -12,6 +12,7 @@ from playwright.sync_api import Error, Page, TimeoutError
 from . import client, parse
 from .cart import CartError, check_deadline, snapshot
 from .identity import identity
+from .navigation import read_once
 
 _TIMEOUT = 6_000
 _SELECT_WAIT = 3.0
@@ -307,21 +308,22 @@ class Storefront:
                 return
         raise CartError(code)
 
-    def _open_combo(self) -> str:
-        # The catalog header can stay on a loader even when Choice is ready.
-        # Only retry the fixed read, never a click or an arbitrary redirect.
-        for attempt in range(2):
-            try:
-                response = self.page.goto(_MINICART, wait_until="domcontentloaded", timeout=20_000)
-            except Error as exc:
-                if attempt or not re.search(r"net::ERR_CONNECTION_(RESET|CLOSED)\b", exc.message):
-                    raise
-            else:
-                if (self.page.url != _MINICART or response is None
-                        or response.status not in (502, 503, 504) or attempt):
-                    break
-            self.page.wait_for_timeout(250)
+    def _open_cart(self, url: str):
+        response = read_once(self.page, url)
+        if response is not None:
+            return response
+        # A stalled navigation can abort the next goto in the same tab.
+        old = self.page
+        self.page = old.context.new_page()
+        old.close()
+        self.page.wait_for_timeout(250)
+        response = read_once(self.page, url)
+        if response is None:
+            raise CartError("cart_unavailable")
+        return response
 
+    def _open_combo(self) -> str:
+        response = self._open_cart(_MINICART)
         # Older storefronts expose a modal on /top instead of a standalone cart.
         if self.page.url == _MINICART and response and response.status == 404:
             response = self.page.goto(_TOP, wait_until="domcontentloaded", timeout=20_000)
@@ -345,7 +347,7 @@ class Storefront:
                 self._cart_path = self._open_combo()
             elif kind == "regular":
                 self._cart_path = "/cart"
-                response = self.page.goto(parse.BASE + "/cart", wait_until="domcontentloaded", timeout=20_000)
+                response = self._open_cart(parse.BASE + "/cart")
                 self._check(self._cart_path)
                 if not response or not response.ok:
                     raise CartError("cart_unavailable")

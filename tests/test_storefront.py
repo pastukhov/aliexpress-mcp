@@ -926,7 +926,6 @@ def test_choice_does_not_depend_on_top_catalog(page):
 @pytest.mark.parametrize("error", ["reset", "bad_gateway"])
 def test_choice_recovers_one_transient_get(page, error):
     calls = []
-    serve_minicart(page, CART)
 
     def respond(route):
         calls.append(route.request.method)
@@ -936,7 +935,7 @@ def test_choice_recovers_one_transient_get(page, error):
             return route.fulfill(status=502, body="Bad gateway")
         route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + choice_row())
 
-    page.route(MINICART, respond)
+    page.context.route(MINICART, respond)
     assert Storefront(page).read("combo")["items"][0]["sku_id"] == "101"
     assert calls == ["GET", "GET"]
 
@@ -955,13 +954,44 @@ def test_choice_waits_for_late_totals_without_reloading(page):
 @pytest.mark.parametrize("status,expected", [(503, 2), (429, 1), (403, 1)])
 def test_choice_does_not_trust_error_document(page, status, expected):
     calls = []
-    serve_minicart(page, CART)
 
     def respond(route):
         calls.append(route.request.method)
         route.fulfill(status=status, content_type="text/html", body='<meta charset="utf-8">' + EMPTY_COMBO)
 
-    page.route(MINICART, respond)
+    page.context.route(MINICART, respond)
     with pytest.raises(CartError, match="cart_unavailable"):
         Storefront(page).read("combo")
     assert len(calls) == expected
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+@pytest.mark.parametrize("failure", ["timeout", "closed", "gateway", "network_changed"])
+def test_cart_transient_read_recovers(page, monkeypatch, kind, failure):
+    url = MINICART if kind == "combo" else "https://aliexpress.ru/cart"
+    calls = []
+    goto = type(page).goto
+
+    def navigate(tab, destination, **kwargs):
+        calls.append((tab, destination))
+        if len(calls) == 1 and failure == "network_changed":
+            raise storefront.Error("net::ERR_NETWORK_CHANGED")
+        if len(calls) == 1 and failure == "timeout":
+            raise TimeoutError("stalled request")
+        return goto(tab, destination, **kwargs)
+
+    def respond(route):
+        if len(calls) == 1:
+            if failure == "closed":
+                return route.abort("connectionclosed")
+            return route.fulfill(status=504, body="Gateway timeout")
+        html = choice_row() if kind == "combo" else CART
+        route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + html)
+
+    page.context.route(url, respond)
+    monkeypatch.setattr(type(page), "goto", navigate)
+    ui = Storefront(page)
+    assert ui.read(kind)["items"][0]["sku_id"] == "101"
+    assert [dest for _, dest in calls] == [url, url]
+    if failure == "timeout":
+        assert ui.page is not page and page.is_closed()

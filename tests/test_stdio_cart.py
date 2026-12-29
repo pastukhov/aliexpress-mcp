@@ -41,9 +41,15 @@ def offline_browser(path, headless):
     }
 
     account_reads = 0
+    # Drop the first GET after saving. Only the read should be repeated.
+    failed_readback = False
 
     def intercept(route):
-        nonlocal account_reads
+        nonlocal account_reads, failed_readback
+        if (route.request.url == "https://aliexpress.ru/cart" and _store["units"] == 2
+                and not failed_readback):
+            failed_readback = True
+            return route.abort("connectionreset")
         if route.request.url == "https://aliexpress.ru/save-quantity" and route.request.method == "POST":
             _store["units"] = int(route.request.post_data)
             return route.fulfill(status=204)
