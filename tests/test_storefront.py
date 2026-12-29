@@ -563,3 +563,51 @@ def test_recheck_purchase_section_after_trial_click(ui, page, monkeypatch, chang
     with pytest.raises(CartError, match="interface_changed"):
         ui.act("regular", "add", NEW)
     assert not page.evaluate("window.clicked")
+
+
+MINICART = "https://aliexpress.ru/minicart?cart_type=1"
+EMPTY_COMBO = """
+<div class="ChoiceCartStates_EmptyCart__containerCombo__abc">
+  <span class="ChoiceCartStates_EmptyCart__text__abc">В комбо-корзине нет ни одного товара</span>
+</div>
+<a href="/cart">Ещё 2 товара в основной корзине</a>
+"""
+
+
+def serve_minicart(page, html, href=MINICART):
+    serve(page, CART + f'<div class="ComboHeader_ComboHeader__cart__x">'
+          f'<a href="{href}">Собери комбо из товаров на 1 000 ₽</a></div>')
+    page.route(MINICART, lambda route: route.fulfill(
+        body='<meta charset="utf-8">' + html, content_type="text/html"))
+
+
+@pytest.mark.parametrize("href", [MINICART, "/minicart?cart_type=1"])
+def test_combo_link_and_explicit_empty_state(page, href):
+    serve_minicart(page, EMPTY_COMBO, href)
+    ui = Storefront(page)
+    data = ui.read("combo")
+    assert page.url == MINICART
+    assert data["items"] == []
+    assert all(value is None for value in data["totals"].values())
+    with pytest.raises(CartError, match="cart_unavailable"):
+        ui.act("combo", "add", NEW)
+    assert page.url == MINICART
+
+
+@pytest.mark.parametrize("html", [
+    CART, "<h2>Корзина пуста</h2>", EMPTY_COMBO.replace("<span ", "<span hidden "),
+    EMPTY_COMBO + CART, EMPTY_COMBO.replace("нет ни одного товара", "ошибка"),
+])
+def test_unconfirmed_minicart_never_reports_empty(page, html):
+    serve_minicart(page, html)
+    with pytest.raises(CartError, match="cart_unavailable"):
+        Storefront(page).read("combo")
+
+
+@pytest.mark.parametrize("href", ["https://other.invalid/minicart?cart_type=1",
+                                  "/minicart?cart_type=0", "/minicart?cart_type=1&cart_type=0"])
+def test_combo_link_must_identify_the_right_cart(page, href):
+    serve_minicart(page, EMPTY_COMBO, href)
+    with pytest.raises(CartError, match="cart_unavailable"):
+        Storefront(page).read("combo")
+    assert page.url == "https://aliexpress.ru/top"

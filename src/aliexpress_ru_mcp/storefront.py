@@ -248,20 +248,41 @@ class Storefront:
         self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
         self._check(urlsplit(url).path)
 
-    def _combo(self):
-        # A regular cart icon also appears on /top. Never fall back to it.
-        button = self.page.locator("[class*=ComboHeader_ComboHeader__cart]").get_by_role(
-            "button", name="Комбо-корзина", exact=True)
-        button.wait_for(timeout=_TIMEOUT)
+    def _combo(self) -> dict | None:
+        # The storefront can render either a modal button or a separate Choice cart.
+        header = self.page.locator("[class*=ComboHeader_ComboHeader__cart]")
+        button = header.get_by_role("button", name="Комбо-корзина", exact=True)
+        link = header.locator('a[href*="/minicart"]:visible')
+        button.or_(link).wait_for(timeout=_TIMEOUT)
         self._check("/top")
-        button.click(timeout=_TIMEOUT)
+        if not link.count():
+            button.click(timeout=_TIMEOUT)
+            return None
+
+        # Use a fixed destination, never an arbitrary URL supplied by the page.
+        url = parse.BASE + "/minicart?cart_type=1"
+        if link.evaluate("a => a.href", timeout=_TIMEOUT) != url:
+            raise CartError("cart_unavailable")
+        self._open(url)
+        empty = self.page.locator(
+            "[class*=ChoiceCartStates_EmptyCart__containerCombo__] "
+            "[class*=ChoiceCartStates_EmptyCart__text__]:visible"
+        ).and_(self.page.get_by_text("В комбо-корзине нет ни одного товара", exact=True))
+        empty.wait_for(timeout=_TIMEOUT)
+        self._check("/minicart")
+        if self.page.url != url or self.page.get_by_test_id("productContainer").count():
+            raise CartError("cart_unavailable")
+        # No verified row controls on this layout. Do not arm _target for writes.
+        return _decode({"rows": [], "totals": []})
 
     def read(self, kind: str) -> dict:
         self._before = None
         try:
             self._open(parse.BASE + _PATH[kind])
             if kind == "combo":
-                self._combo()
+                standalone = self._combo()
+                if standalone is not None:
+                    return standalone
             handle = self.page.wait_for_function(_CART, arg=kind, polling=100, timeout=_TIMEOUT)
             self._check(_PATH[kind])
             data = _decode(handle.get_property("data").json_value())

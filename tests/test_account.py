@@ -133,7 +133,8 @@ def test_persistent_chrome_offline(monkeypatch, tmp_path):
     launch = BrowserType.launch_persistent_context
 
     def offline(self, path, **kwargs):
-        assert kwargs["headless"]
+        assert kwargs["headless"] is False
+        assert "--ozone-platform=headless" in kwargs["args"]
         context = launch(self, path, offline=True, service_workers="block", **kwargs)
         context.route("**/*", lambda route: route.fulfill(
             content_type="text/html", body='<meta charset="utf-8"><button>Войти</button>'))
@@ -178,6 +179,8 @@ def test_stalled_login_allows_status_and_close(monkeypatch, tmp_path):
     stalled = threading.Event()
 
     def offline(self, path, **kwargs):
+        assert kwargs["headless"] is False
+        assert "--ozone-platform=headless" not in kwargs["args"]
         kwargs["headless"] = True
         context = launch(self, path, offline=True, service_workers="block", **kwargs)
         context.set_default_navigation_timeout(3000)

@@ -60,6 +60,12 @@ trusted clients, as they can read and change the signed-in cart.
    Only `ok` with an empty `items` list confirms an empty cart. Missing amounts
    are unknown. Use the site's totals for the selection, counting delivery once.
 
+After login, Chrome uses the same profile with the offscreen Ozone backend.
+Only manual sign-in needs a desktop. On the standalone `/minicart?cart_type=1`
+page the server recognizes an explicit empty combo cart message. Reading
+populated carts and making changes on that page are not supported yet.
+An unrecognized state returns `cart_unavailable`.
+
 | Tool | Effect |
 |---|---|
 | `add_to_cart(item_id, sku_id, quantity, cart_type, revision, source_id=0)` | Raise this variant to the target total. If the quantity already meets the target, return `unchanged`. Pass `sku_id` as a string and use `source_id=1` for `/item/1_<id>.html`. |
