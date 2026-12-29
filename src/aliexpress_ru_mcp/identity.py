@@ -44,12 +44,21 @@ def _exit_control(page):
     return page.locator(_EXIT).filter(has_text=re.compile(r"^\s*Выйти из аккаунта\s*$"))
 
 
+def _account_name(page) -> str:
+    # The card shell and the display name can render in separate updates.
+    card = page.locator(_CARD)
+    if card.count() != 1:
+        return ""
+    labels = card.locator(_NAME).all_inner_texts()
+    return labels[0].strip() if len(labels) == 1 and _path(page) == "/account" else ""
+
+
 def login_complete(page) -> bool:
     """Passively observe the visible window. Never follow external login redirects."""
     try:
         path = _path(page)
         if path == "/account":
-            return page.locator(_CARD).count() == 1 and _path(page) == path
+            return bool(_account_name(page))
         if path == "/settings":
             return _exit_control(page).count() == 1 and _path(page) == path
     except Error:
@@ -57,42 +66,50 @@ def login_complete(page) -> bool:
     return False
 
 
-def _visit(page, url) -> str:
-    page.goto(url, wait_until="domcontentloaded")
+def _visit(page, url) -> tuple[str, str | None]:
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+    except Error as exc:
+        # Retry only a failed read of the account page, never a cart action.
+        if url != ACCOUNT or not re.search(r"net::ERR_CONNECTION_(RESET|CLOSED)\b", exc.message):
+            raise
+        page.wait_for_timeout(250)
+        page.goto(url, wait_until="domcontentloaded")
     deadline = monotonic() + _WAIT
     while True:
         current = urlsplit(page.url)
         if current.scheme == "https" and current.netloc in {"aliexpress.ru", "login.aliexpress.ru"}:
             if "_____tmd_____" in current.path or "punish" in current.path:
-                return "challenge"
+                return "challenge", None
             if current.netloc == "login.aliexpress.ru" and current.path == "/":
-                return "logged_out"
-        if _path(page) in {"/account", "/settings"}:
-            if login_complete(page):
-                return "authenticated"
+                return "logged_out", None
+        path = _path(page)
+        if path in {"/account", "/settings"}:
+            if path == "/account":
+                label = _account_name(page)
+                if label:
+                    return "authenticated", label
+            elif login_complete(page):
+                return "authenticated", None
             if page.get_by_text("Войти", exact=True).first.is_visible():
-                return "logged_out"
+                return "logged_out", None
         if monotonic() >= deadline:
-            return "unknown"
+            return "unknown", None
         page.wait_for_timeout(100)
 
 
 def status(page) -> str:
-    return _visit(page, ACCOUNT)
+    return _visit(page, ACCOUNT)[0]
 
 
 def identity(page) -> tuple[str, str | None]:
     """Re-check the shared session without disturbing the current product/cart tab."""
     probe = page.context.new_page()
     try:
-        result = status(probe)
+        result, label = _visit(probe, ACCOUNT)
         if result != "authenticated":
             return result, None
-        name = probe.locator(_CARD).locator(_NAME)
-        if name.count() != 1:
-            return "unknown", None
-        label = name.inner_text(timeout=1000).strip()
-        if not label or _path(probe) != "/account":
+        if not label:
             return "unknown", None
         nonce = (state_dir() / "login-generation").read_bytes()
         if len(nonce) != 32:
@@ -105,7 +122,7 @@ def identity(page) -> tuple[str, str | None]:
 
 
 def logout(page) -> str:
-    result = _visit(page, _SETTINGS)
+    result, _ = _visit(page, _SETTINGS)
     if result != "authenticated":
         return result
     control = _exit_control(page)
