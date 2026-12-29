@@ -62,8 +62,9 @@ trusted clients, as they can read and change the signed-in cart.
 
 After login, Chrome uses the same profile with the offscreen Ozone backend.
 Only manual sign-in needs a desktop. On the standalone `/minicart?cart_type=1`
-page the server recognizes an explicit empty combo cart message. Reading
-populated carts and making changes on that page are not supported yet.
+page the server supports reading, adding, changing quantities and removing
+items. Selection changes are unavailable on that page. The server waits for
+the item count, selection and subtotal to agree before returning a snapshot.
 An unrecognized state returns `cart_unavailable`.
 
 | Tool | Effect |
@@ -205,7 +206,7 @@ Any MCP client (`claude_desktop_config.json`, `.mcp.json`, …):
   a shown price can fall outside the window (see "What the numbers mean on the public storefront").
 - Reviews come 10 per request; the star filter takes one star value at a time.
 - Cart tools depend on the site's interface. A missing combo cart or ambiguous
-  controls can make a cart unavailable. Cart changes and logout have offline
+  controls can make a cart unavailable. Regular cart changes and logout have offline
   test coverage only. No checkout, payment, coupon redemption, address changes,
   messages or order history.
 

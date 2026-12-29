@@ -19,7 +19,48 @@ _TIMEOUT = 6_000
 # could otherwise associate the price or checked state with a different SKU.
 _CART = r"""kind => {
     let root = document.body;
-    if (kind === 'combo') {
+    if (kind === 'combo' && location.pathname === '/minicart') {
+        if (location.search !== '?cart_type=1') return null;
+        const empty = document.querySelectorAll(
+            '[class*=ChoiceCartStates_EmptyCart__containerCombo__] [class*=ChoiceCartStates_EmptyCart__text__]');
+        const nodes = [...document.querySelectorAll('[class*=ChoiceCartProductList_ProductCard__container__]')];
+        if (!nodes.length && empty.length === 1 && empty[0].getClientRects().length &&
+            getComputedStyle(empty[0]).visibility === 'visible' &&
+            empty[0].innerText.trim() === 'В комбо-корзине нет ни одного товара' &&
+            !document.querySelector('[data-testid=productContainer]'))
+            return {data: {rows: [], totals: []}, nodes: []};
+        if (!nodes.length || empty.length || document.querySelector('[data-testid=productContainer]'))
+            return null;
+        const summary = document.querySelectorAll('[class*=ChoiceCartProductListTopSelect__itemsCount__]');
+        const count = summary.length === 1 && summary[0].innerText.trim().match(/^Выбрано\s+(\d+)\s+из\s+(\d+)/);
+        if (!count || +count[2] !== nodes.length) return null;
+        const rows = [];
+        for (const node of nodes) {
+            const find = part => node.querySelectorAll('[class*="ChoiceCartProductList_' + part + '__"]');
+            const text = part => {
+                const els = find(part);
+                return els.length === 1 ? els[0].innerText.trim() : null;
+            };
+            const pictures = find('ProductCard__pictureWrap');
+            const links = find('ProductCard__textContainer');
+            const boxes = node.querySelectorAll('input[type=checkbox]');
+            const quantity = text('ProductNumAction__count');
+            if (links.length !== 1 || pictures.length !== 1 || boxes.length !== 1 ||
+                !links[0].href || pictures[0].href !== links[0].href ||
+                !/^[1-9]\d*$/.test(quantity)) return null;
+            const titles = [...find('ProductCard__productTitle')].map(n => n.innerText.trim());
+            rows.push({href: links[0].href, seller: null, name: titles[0] || null,
+                options: titles.slice(1).join(', ') || null, quantity,
+                selected: boxes[0].checked, available: !boxes[0].closest(':disabled,[aria-disabled=true]'),
+                price: text('ProductCardActions__price'), original: text('ProductCardActions__secondPrice'),
+                delivery: null});
+        }
+        if (+count[1] !== rows.filter(row => row.selected).length) return null;
+        const totals = Array.from(document.querySelectorAll('[class*=ComboHeaderCart_OrderInfo__row__]'),
+                                  n => n.innerText.trim());
+        if (+count[1] > 0 && !totals.some(t => /^\d+\s+товар/.test(t) && t.includes("₽"))) return null;
+        return {data: {rows, totals}, nodes};
+    } else if (kind === 'combo') {
         const panels = Array.from(document.querySelectorAll('dialog[open],[role=dialog]'))
             .filter(panel => panel.getClientRects().length &&
                 panel.querySelector('h1,h2,h3,[role=heading]')?.innerText.trim() === 'Комбо-корзина');
@@ -219,6 +260,7 @@ class Storefront:
     def __init__(self, page: Page, *, deadline: float | None = None):
         self.page = page
         self.deadline = deadline
+        self._cart_path = ""
         self._account = None
         self._before = None
 
@@ -248,7 +290,7 @@ class Storefront:
         self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
         self._check(urlsplit(url).path)
 
-    def _combo(self) -> dict | None:
+    def _combo(self) -> None:
         # The storefront can render either a modal button or a separate Choice cart.
         header = self.page.locator("[class*=ComboHeader_ComboHeader__cart]")
         button = header.get_by_role("button", name="Комбо-корзина", exact=True)
@@ -257,34 +299,26 @@ class Storefront:
         self._check("/top")
         if not link.count():
             button.click(timeout=_TIMEOUT)
-            return None
+            return
 
         # Use a fixed destination, never an arbitrary URL supplied by the page.
         url = parse.BASE + "/minicart?cart_type=1"
         if link.evaluate("a => a.href", timeout=_TIMEOUT) != url:
             raise CartError("cart_unavailable")
         self._open(url)
-        empty = self.page.locator(
-            "[class*=ChoiceCartStates_EmptyCart__containerCombo__] "
-            "[class*=ChoiceCartStates_EmptyCart__text__]:visible"
-        ).and_(self.page.get_by_text("В комбо-корзине нет ни одного товара", exact=True))
-        empty.wait_for(timeout=_TIMEOUT)
-        self._check("/minicart")
-        if self.page.url != url or self.page.get_by_test_id("productContainer").count():
+        if self.page.url != url:
             raise CartError("cart_unavailable")
-        # No verified row controls on this layout. Do not arm _target for writes.
-        return _decode({"rows": [], "totals": []})
+        self._cart_path = "/minicart"
 
     def read(self, kind: str) -> dict:
         self._before = None
+        self._cart_path = _PATH[kind]
         try:
             self._open(parse.BASE + _PATH[kind])
             if kind == "combo":
-                standalone = self._combo()
-                if standalone is not None:
-                    return standalone
+                self._combo()
             handle = self.page.wait_for_function(_CART, arg=kind, polling=100, timeout=_TIMEOUT)
-            self._check(_PATH[kind])
+            self._check(self._cart_path)
             data = _decode(handle.get_property("data").json_value())
         except TimeoutError:
             raise CartError("interface_changed" if kind == "regular" else "cart_unavailable") from None
@@ -294,7 +328,7 @@ class Storefront:
         return data
 
     def _target(self, kind, row, adding=False):
-        self._check(_PATH[kind])
+        self._check(self._cart_path)
         handle = self.page.evaluate_handle(_CART, kind)
         if not handle.evaluate("snapshot => !!snapshot"):
             raise CartError("revision_conflict")
@@ -317,7 +351,7 @@ class Storefront:
         url = parse.variant_url(row["item_id"], row["source_id"], row["sku_id"])
         if not url:
             raise CartError("sku_unconfirmed")
-        self.page.goto(url, wait_until="load", timeout=20_000)
+        self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
         self._check(urlsplit(url).path, "sku_unconfirmed")
         check_deadline(self.deadline)
         # Minting a public session may start another synchronous Playwright
@@ -360,14 +394,18 @@ class Storefront:
             raise CartError("item_unavailable")
         quantities = box.get_by_test_id("incrementBtn").evaluate_all(
             "nodes => nodes.map(n => n.parentElement.innerText.trim())")
-        if not quantities or set(quantities) != {"1"}:
+        if not quantities and kind == "combo":
+            unit = card.get_by_text("Цена за 1 штуку", exact=True)
+            if (unit.count() != 1 or not unit.is_visible()
+                    or box.locator('input[type=number], [role=spinbutton], [data-testid=decrementBtn]').count()):
+                raise CartError("interface_changed")
+        elif quantities != ["1"]:
             raise CartError("interface_changed")
         label = "В корзину" if kind == "regular" else "В комбо-корзину"
         pattern = re.compile(r"^" + label + r"(?:\s+\d[\d\s.,]*₽)?$")
         wrap = box.locator("[class*=HazeProductButtons_HazeProductButtons__wrap__]:visible")
         buttons = wrap.get_by_role("button", name=pattern)
-        if kind == "regular":
-            buttons = buttons.and_(wrap.get_by_test_id("toCartBtn"))
+        buttons = buttons.and_(wrap.get_by_test_id("toCartBtn"))
         if wrap.count() != 1 or buttons.count() != 1 or not buttons.is_enabled():
             raise CartError("interface_changed")
         button = buttons.element_handle(timeout=_TIMEOUT)
@@ -375,11 +413,14 @@ class Storefront:
             raise CartError("interface_changed")
         return button
 
+    def _cart_dialogs(self, kind):
+        return int(kind == "combo" and self._cart_path == "/top")
+
     def _control(self, kind, operation, row):
         if operation == "remove":
             if row["quantity"] != 1:
                 raise CartError("revision_conflict")
-            if self._dialogs().count() != (1 if kind == "combo" else 0):
+            if self._dialogs().count() != self._cart_dialogs(kind):
                 raise CartError("interface_changed")
         if operation == "add":
             if self._target(kind, row, adding=True) is not None:
@@ -387,16 +428,32 @@ class Storefront:
             return None, self._product(kind, row)
         self._guard()
         target = self._target(kind, row)
-        controls = target.query_selector_all(f'[data-testid="{_CONTROLS[operation]}"]')
+        if kind == "combo" and self._cart_path == "/minicart":
+            group = '[class*=ChoiceCartProductList_ProductNumAction__container__]'
+            # The two unlabelled buttons share a class. Require both the
+            # expected position and the icon; minus becomes trash at one unit.
+            selector = {
+                "increment": 'button:last-child:has(svg path[d^="M17 3a1 1 0 10-2 0v12H3"])',
+                "decrement": 'button:first-child:has(svg path[d^="M4 16a1 1 0 011-1h26"])',
+                "remove": 'button:first-child:has(svg[class*=TrashBin])',
+            }.get(operation)
+            if not selector:
+                raise CartError("interface_changed")
+            controls = target.query_selector_all(f"{group} > {selector}")
+        else:
+            controls = target.query_selector_all(f'[data-testid="{_CONTROLS[operation]}"]')
         if len(controls) != 1 or not controls[0].is_visible():
             raise CartError("interface_changed")
         if not controls[0].is_enabled():
             raise CartError("item_unavailable")
-        self._check(_PATH[kind])
+        self._check(self._cart_path)
         return target, controls[0]
 
     def _dialogs(self):
-        return self.page.locator('dialog[open]:visible, [role=dialog]:visible')
+        dialogs = self.page.locator('dialog[open]:visible, [role=dialog]:visible')
+        if self._cart_path == "/minicart":
+            dialogs = dialogs.or_(self.page.locator('[class*=red-ali-kit_Modal__content__]:visible'))
+        return dialogs
 
     def _confirm(self, kind, row, target):
         dialog = self._dialogs().filter(has=self.page.get_by_text("Удалить 1 товар", exact=True))
@@ -409,7 +466,7 @@ class Storefront:
         except CartError:
             raise RuntimeError("cart changed during confirmation") from None
         if (not current.evaluate("(node, before) => node === before", target)
-                or self._dialogs().count() != (2 if kind == "combo" else 1)
+                or self._dialogs().count() != 1 + self._cart_dialogs(kind)
                 or not confirm.evaluate("(node, before) => node === before", button, timeout=_TIMEOUT)):
             raise RuntimeError("ambiguous confirmation")
         check_deadline(self.deadline)
@@ -428,15 +485,22 @@ class Storefront:
         check_deadline(self.deadline)
         control.click(timeout=_TIMEOUT)
         if operation == "add":
-            self.page.get_by_text("В корзине", exact=False).first.wait_for(timeout=_TIMEOUT)
+            self.page.get_by_text(re.compile(r"В (?:комбо-)?корзине")).first.wait_for(timeout=_TIMEOUT)
             return
         if operation == "remove":
+            if self._cart_path == "/minicart":
+                self.page.wait_for_function(
+                    "node => !node.isConnected || !!document.querySelector('dialog[open],[role=dialog],[class*=red-ali-kit_Modal__content__]')",
+                    arg=target, timeout=_TIMEOUT)
+                if not target.evaluate("node => node.isConnected"):
+                    return
             self._confirm(kind, row, target)
         self.page.wait_for_function("""([node, operation, quantity, checked]) => {
             if (!node.isConnected) return true;
             if (operation === "remove") return false;
             if (operation === "select")
                 return node.querySelector('[data-testid=productSelect] input')?.checked !== checked;
-            const counter = node.querySelector('[class*=ProductNumAction__quantity__]');
+            const counter = node.querySelector(
+                '[class*=ProductNumAction__quantity__], [class*=ChoiceCartProductList_ProductNumAction__count__]');
             return Number(counter?.value ?? counter?.innerText) !== quantity;
         }""", arg=[target, operation, row["quantity"], row["selected"]], timeout=_TIMEOUT)
