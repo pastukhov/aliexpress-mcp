@@ -820,3 +820,81 @@ def test_cart_never_clicks_unrecognized_overlay(ui, page):
     with pytest.raises(CartError, match="interface_changed"):
         ui.act("regular", "increment", first)
     assert not page.evaluate("window.clicked")
+
+
+def choice_pair():
+    marker = '<div class="ChoiceCartProductList_ChoiceCartProductList__container__x">'
+    header, row_html = choice_row().split(marker)
+    other = row_html.replace('sku_id=101', 'sku_id=102').replace('Red', 'Black')
+    return (header.replace('1 из 1', '2 из 2').replace('1 товар<br>150', '2 товара<br>300')
+            + '<label><input id="all" type="checkbox" checked></label>'
+            + marker + row_html + marker + other)
+
+
+def test_minicart_select_exact_sku_and_wait_for_save(ui, page, monkeypatch):
+    monkeypatch.setattr(storefront, "_TIMEOUT", 3000)
+    monkeypatch.setattr(storefront, "_SELECT_WAIT", 2)
+    serve_minicart(page, choice_pair() + """<script>
+        document.addEventListener('change', () => setTimeout(() => {
+            fetch('/cart/select', {method: 'POST'}).then(() => window.saved = true)
+        }, 950))
+    </script>""")
+    ui.identity()
+    first, second = ui.read("combo")["items"]
+    assert first["item_id"] == second["item_id"] and second["sku_id"] == "102"
+    ui.act("combo", "select", second)
+    assert page.evaluate("window.saved") is True
+    assert page.locator("input").evaluate_all("els => els.map(e => e.checked)") == [True, True, False]
+
+
+@pytest.mark.parametrize("change", ['for="all"', 'hidden', 'aria-disabled="true"'])
+def test_minicart_reject_unsafe_selection(ui, page, change):
+    html = choice_pair().replace('<label class="choice-checkbox', f'<label {change} class="choice-checkbox')
+    serve_minicart(page, html)
+    ui.identity()
+    with pytest.raises(CartError):
+        first, _ = ui.read("combo")["items"]
+        ui.act("combo", "select", first)
+    assert page.locator("input").evaluate_all("els => els.every(e => e.checked)")
+
+
+def test_choice_visual_selection_overrides_stale_hidden_input(ui, page):
+    checked = '<span class="choice-checkbox_ChoiceCheckbox__checkbox__x choice-checkbox_ChoiceCheckbox__checked__x"><svg class="choice-checkbox_ChoiceCheckbox__icon__x"></svg></span>'
+    unchecked = '<span class="choice-checkbox_ChoiceCheckbox__checkbox__x"></span>'
+    html = choice_pair().replace('2 из 2', '1 из 2').replace('2 товара<br>300', '1 товар<br>150')
+    html = html.replace('type=checkbox checked>', 'type=checkbox checked style="opacity:0">' + checked, 1)
+    html = html.replace('type=checkbox checked>', 'type=checkbox checked style="opacity:0">' + unchecked)
+    serve_minicart(page, html)
+    ui.identity()
+    first, second = ui.read("combo")["items"]
+    assert first["selected"] is True and second["selected"] is False
+
+
+@pytest.mark.parametrize("markup", [
+    '<input type=checkbox checked hidden>',
+    '<input type=checkbox checked style="opacity:0">',
+    '<input type=checkbox checked><span class="choice-checkbox_ChoiceCheckbox__checkbox__x choice-checkbox_ChoiceCheckbox__checked__x">?</span>',
+])
+def test_choice_cannot_infer_selection_from_hidden_or_inconsistent_controls(ui, page, markup):
+    serve_minicart(page, choice_row().replace('<input type=checkbox checked>', markup))
+    with pytest.raises(CartError, match="cart_unavailable"):
+        ui.read("combo")
+
+
+def test_choice_reselect_when_native_input_is_already_checked(ui, page):
+    html = choice_row().replace('1 из 1', '0 из 1').replace('type=checkbox checked>', """
+        type=checkbox checked style="opacity:0">
+        <span class="choice-checkbox_ChoiceCheckbox__checkbox__x">○</span>""")
+    serve_minicart(page, html + """<script>
+        document.querySelector("label").onclick = event => {
+            event.preventDefault()
+            const mark = document.querySelector("label span")
+            mark.classList.add("choice-checkbox_ChoiceCheckbox__checked__x")
+            mark.innerHTML = '<svg class="choice-checkbox_ChoiceCheckbox__icon__x"></svg>'
+        }
+    </script>""")
+    ui.identity()
+    item, = ui.read("combo")["items"]
+    assert item["selected"] is False
+    ui.act("combo", "select", item)
+    assert page.locator("label svg").count() == 1

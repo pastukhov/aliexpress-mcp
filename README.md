@@ -62,9 +62,10 @@ trusted clients, as they can read and change the signed-in cart.
 
 After login, Chrome uses the same profile with the offscreen Ozone backend.
 Only manual sign-in needs a desktop. On the standalone `/minicart?cart_type=1`
-page the server supports reading, adding, changing quantities and removing
-items. Selection changes are unavailable on that page. The server waits for
-the item count, selection and subtotal to agree before returning a snapshot.
+page the server supports reading, adding, selecting, changing quantities and
+removing items. Pass `combo`, a fresh `revision` and the desired `line_id` and
+`selected` pairs to `select_cart_items`. The server checks visible selection
+marks against the selected item count before returning a snapshot.
 An unrecognized state returns `cart_unavailable`.
 
 | Tool | Effect |
