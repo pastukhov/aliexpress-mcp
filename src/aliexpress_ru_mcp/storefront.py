@@ -169,7 +169,8 @@ def _decode(data):
             "totals": _totals(data["totals"])}
 
 
-_PATH = {"regular": "/cart", "combo": "/top"}
+_MINICART = parse.BASE + "/minicart?cart_type=1"
+_TOP = parse.BASE + "/top"
 _CONTROLS = {"increment": "productIncrementButton", "decrement": "productDecrementButton",
              "select": "productSelect", "remove": "productRemoveButton"}
 
@@ -306,38 +307,54 @@ class Storefront:
                 return
         raise CartError(code)
 
-    def _open(self, url: str) -> None:
-        self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-        self._check(urlsplit(url).path)
+    def _open_combo(self) -> str:
+        # The catalog header can stay on a loader even when Choice is ready.
+        # Only retry the fixed read, never a click or an arbitrary redirect.
+        for attempt in range(2):
+            try:
+                response = self.page.goto(_MINICART, wait_until="domcontentloaded", timeout=20_000)
+            except Error as exc:
+                if attempt or not re.search(r"net::ERR_CONNECTION_(RESET|CLOSED)\b", exc.message):
+                    raise
+            else:
+                if (self.page.url != _MINICART or response is None
+                        or response.status not in (502, 503, 504) or attempt):
+                    break
+            self.page.wait_for_timeout(250)
 
-    def _combo(self) -> None:
-        # The storefront can render either a modal button or a separate Choice cart.
-        header = self.page.locator("[class*=ComboHeader_ComboHeader__cart]")
-        button = header.get_by_role("button", name="Комбо-корзина", exact=True)
-        link = header.locator('a[href*="/minicart"]:visible')
-        button.or_(link).wait_for(timeout=_TIMEOUT)
-        self._check("/top")
-        if not link.count():
+        # Older storefronts expose a modal on /top instead of a standalone cart.
+        if self.page.url == _MINICART and response and response.status == 404:
+            response = self.page.goto(_TOP, wait_until="domcontentloaded", timeout=20_000)
+        if self.page.url == _TOP and response and response.ok:
+            header = self.page.locator("[class*=ComboHeader_ComboHeader__cart]")
+            button = header.get_by_role("button", name="Комбо-корзина", exact=True)
+            button.wait_for(timeout=_TIMEOUT)
+            self._check("/top")
             button.click(timeout=_TIMEOUT)
-            return
+            return "/top"
 
-        # Use a fixed destination, never an arbitrary URL supplied by the page.
-        url = parse.BASE + "/minicart?cart_type=1"
-        if link.evaluate("a => a.href", timeout=_TIMEOUT) != url:
+        self._check("/minicart")
+        if self.page.url != _MINICART or not response or not response.ok:
             raise CartError("cart_unavailable")
-        self._open(url)
-        if self.page.url != url:
-            raise CartError("cart_unavailable")
-        self._cart_path = "/minicart"
+        return "/minicart"
 
     def read(self, kind: str) -> dict:
         self._before = None
-        self._cart_path = _PATH[kind]
         try:
-            self._open(parse.BASE + _PATH[kind])
             if kind == "combo":
-                self._combo()
-            handle = self.page.wait_for_function(_CART, arg=kind, polling=100, timeout=_TIMEOUT)
+                self._cart_path = self._open_combo()
+            elif kind == "regular":
+                self._cart_path = "/cart"
+                response = self.page.goto(parse.BASE + "/cart", wait_until="domcontentloaded", timeout=20_000)
+                self._check(self._cart_path)
+                if not response or not response.ok:
+                    raise CartError("cart_unavailable")
+            else:
+                raise CartError("invalid_argument")
+            # Selection and monetary totals arrive independently of the rows.
+            # Keep the same document while it settles, including after a write.
+            timeout = 2 * _TIMEOUT if kind == "combo" else _TIMEOUT
+            handle = self.page.wait_for_function(_CART, arg=kind, polling=100, timeout=timeout)
             self._check(self._cart_path)
             data = _decode(handle.get_property("data").json_value())
         except TimeoutError:
