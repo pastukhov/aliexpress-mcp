@@ -49,10 +49,22 @@ _CART = r"""kind => {
             if (links.length !== 1 || pictures.length !== 1 || boxes.length !== 1 ||
                 !links[0].href || pictures[0].href !== links[0].href ||
                 !/^[1-9]\d*$/.test(quantity)) return null;
+            // Choice may leave every transparent native input checked after
+            // reload. The painted checkbox and the selected count must agree.
+            const marks = node.querySelectorAll(
+                'label[class*=choice-checkbox_ChoiceCheckbox__root__] > span[class*=ChoiceCheckbox__checkbox__]');
+            const visible = el => el.getClientRects().length &&
+                getComputedStyle(el).visibility === 'visible' && getComputedStyle(el).opacity !== '0';
+            let selected = boxes[0].checked;
+            if (marks.length) {
+                if (marks.length !== 1 || !visible(marks[0])) return null;
+                selected = marks[0].matches('[class*=ChoiceCheckbox__checked__]');
+                if (selected !== !!marks[0].querySelector('svg[class*=ChoiceCheckbox__icon__]')) return null;
+            } else if (!visible(boxes[0])) return null;
             const titles = [...find('ProductCard__productTitle')].map(n => n.innerText.trim());
             rows.push({href: links[0].href, seller: null, name: titles[0] || null,
                 options: titles.slice(1).join(', ') || null, quantity,
-                selected: boxes[0].checked, available: !boxes[0].closest(':disabled,[aria-disabled=true]'),
+                selected, available: !boxes[0].closest(':disabled,[aria-disabled=true]'),
                 price: text('ProductCardActions__price'), original: text('ProductCardActions__secondPrice'),
                 delivery: null});
         }
@@ -252,7 +264,7 @@ def _watch_writes(page, *, selection=False):
     try:
         yield
         start = monotonic()
-        # AliExpress debounces regular cart selection for about two seconds.
+        # AliExpress can debounce cart selection for about two seconds.
         # Early analytics requests must not release the wait for the real save.
         while (pending or monotonic() < max(start + 0.6, last_finished + 0.15)
                or (selection and not selection_started and monotonic() < start + _SELECT_WAIT)):
@@ -458,7 +470,17 @@ class Storefront:
         if kind == "regular":
             self._dismiss_city_hint()
         target = self._target(kind, row)
-        if kind == "combo" and self._cart_path == "/minicart":
+        if self._cart_path == "/minicart" and operation == "select":
+            # The input may be visually hidden. Only click its own row label,
+            # never a select-all control or a label linked to another input.
+            controls = target.query_selector_all("label[class*=choice-checkbox_ChoiceCheckbox__root__]")
+            if len(controls) != 1 or not controls[0].evaluate("""label => {
+                const input = label.querySelector('input[type=checkbox]');
+                return input && label.control === input &&
+                    !input.closest(':disabled,[aria-disabled=true]');
+            }"""):
+                raise CartError("interface_changed")
+        elif kind == "combo" and self._cart_path == "/minicart":
             group = '[class*=ChoiceCartProductList_ProductNumAction__container__]'
             # The two unlabelled buttons share a class. Require both the
             # expected position and the icon; minus becomes trash at one unit.
@@ -506,7 +528,7 @@ class Storefront:
         except Error:
             raise CartError("interface_changed") from None
         # Once the click starts, propagate unexpected failures for readback.
-        with _watch_writes(self.page, selection=kind == "regular" and operation == "select"):
+        with _watch_writes(self.page, selection=operation == "select"):
             self._click(kind, operation, row, target, control)
 
     def _click(self, kind, operation, row, target, control):
@@ -526,8 +548,14 @@ class Storefront:
         self.page.wait_for_function("""([node, operation, quantity, checked]) => {
             if (!node.isConnected) return true;
             if (operation === "remove") return false;
-            if (operation === "select")
-                return node.querySelector('[data-testid=productSelect] input')?.checked !== checked;
+            if (operation === "select") {
+                const mark = node.querySelector(
+                    'label[class*=choice-checkbox_ChoiceCheckbox__root__] > span[class*=ChoiceCheckbox__checkbox__]');
+                if (mark) return mark.matches('[class*=ChoiceCheckbox__checked__]') !== checked;
+                const box = node.querySelector(
+                    '[data-testid=productSelect] input, label[class*=choice-checkbox_ChoiceCheckbox__root__] input[type=checkbox]');
+                return box && box.checked !== checked;
+            }
             const counter = node.querySelector(
                 '[class*=ProductNumAction__quantity__], [class*=ChoiceCartProductList_ProductNumAction__count__]');
             return Number(counter?.value ?? counter?.innerText) !== quantity;
