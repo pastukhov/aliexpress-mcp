@@ -10,6 +10,8 @@ from playwright.sync_api import TimeoutError, sync_playwright
 from aliexpress_ru_mcp import storefront
 from aliexpress_ru_mcp.storefront import CartError, Storefront
 
+MINICART = "https://aliexpress.ru/minicart?cart_type=1"
+
 
 @pytest.fixture(scope="module")
 def browser():
@@ -134,6 +136,10 @@ def test_foreign_redirect_and_links_are_untrusted(page):
         ui.read("regular")
 
 
+def legacy_modal_only(page):
+    page.route(MINICART, lambda route: route.fulfill(status=404, body="Not found"))
+
+
 def combo(html):
     return f"""
     <div class="ComboHeader_ComboHeader__cart">
@@ -181,6 +187,8 @@ def test_targets_exact_sku_and_waits_for_change(ui, page, kind, operation):
     if operation == "remove":
         cart_html = CART.replace(row("102", 2, "checked"), row("102", 1, "checked"))
     serve(page, cart_html if kind == "regular" else combo(cart_html))
+    if kind == "combo":
+        legacy_modal_only(page)
     assert ui.identity() == ("authenticated", "A")
     first, second = ui.read(kind)["items"]
     ui.act(kind, operation, second)
@@ -264,6 +272,8 @@ NEW = {"item_id": 111, "source_id": 2, "sku_id": "103", "quantity": 1, "selected
 
 def prepare_add(page, ui, html, kind="regular"):
     serve(page, CART if kind == "regular" else combo(CART))
+    if kind == "combo":
+        legacy_modal_only(page)
     page.route("https://aliexpress.ru/item/**", lambda route: route.fulfill(
         body='<meta charset="utf-8">' + html, content_type="text/html"))
     ui.identity()
@@ -566,7 +576,6 @@ def test_recheck_purchase_section_after_trial_click(ui, page, monkeypatch, chang
     assert not page.evaluate("window.clicked")
 
 
-MINICART = "https://aliexpress.ru/minicart?cart_type=1"
 EMPTY_COMBO = """
 <div class="ChoiceCartStates_EmptyCart__containerCombo__abc">
   <span class="ChoiceCartStates_EmptyCart__text__abc">В комбо-корзине нет ни одного товара</span>
@@ -582,9 +591,8 @@ def serve_minicart(page, html, href=MINICART):
         body='<meta charset="utf-8">' + html, content_type="text/html"))
 
 
-@pytest.mark.parametrize("href", [MINICART, "/minicart?cart_type=1"])
-def test_combo_link_and_explicit_empty_state(page, href):
-    serve_minicart(page, EMPTY_COMBO, href)
+def test_explicit_empty_state_at_fixed_minicart(page):
+    serve_minicart(page, EMPTY_COMBO)
     ui = Storefront(page)
     data = ui.read("combo")
     assert page.url == MINICART
@@ -608,8 +616,9 @@ def test_unconfirmed_minicart_never_reports_empty(page, html):
 
 @pytest.mark.parametrize("href", ["https://other.invalid/minicart?cart_type=1",
                                   "/minicart?cart_type=0", "/minicart?cart_type=1&cart_type=0"])
-def test_combo_link_must_identify_the_right_cart(page, href):
+def test_legacy_modal_ignores_untrusted_links(page, href):
     serve_minicart(page, EMPTY_COMBO, href)
+    legacy_modal_only(page)
     with pytest.raises(CartError, match="cart_unavailable"):
         Storefront(page).read("combo")
     assert page.url == "https://aliexpress.ru/top"
@@ -898,3 +907,61 @@ def test_choice_reselect_when_native_input_is_already_checked(ui, page):
     assert item["selected"] is False
     ui.act("combo", "select", item)
     assert page.locator("label svg").count() == 1
+
+
+def test_choice_does_not_depend_on_top_catalog(page):
+    visits = []
+
+    def respond(route):
+        visits.append(route.request.url)
+        html = choice_row() if route.request.url == MINICART else '<div class="ComboHeaderCart_Loader"></div>'
+        route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + html)
+
+    page.route("**/*", respond)
+    item, = Storefront(page).read("combo")["items"]
+    assert item["sku_id"] == "101"
+    assert visits == [MINICART]
+
+
+@pytest.mark.parametrize("error", ["reset", "bad_gateway"])
+def test_choice_recovers_one_transient_get(page, error):
+    calls = []
+    serve_minicart(page, CART)
+
+    def respond(route):
+        calls.append(route.request.method)
+        if len(calls) == 1:
+            if error == "reset":
+                return route.abort("connectionreset")
+            return route.fulfill(status=502, body="Bad gateway")
+        route.fulfill(content_type="text/html", body='<meta charset="utf-8">' + choice_row())
+
+    page.route(MINICART, respond)
+    assert Storefront(page).read("combo")["items"][0]["sku_id"] == "101"
+    assert calls == ["GET", "GET"]
+
+
+def test_choice_waits_for_late_totals_without_reloading(page):
+    serve_minicart(page, choice_row().replace("ComboHeaderCart_OrderInfo__row__x", "pending")
+                   + """<script>setTimeout(() => {
+        document.querySelector('.pending').className='ComboHeaderCart_OrderInfo__row__x'
+    }, 1050)</script>""")
+    requests = []
+    page.on("request", lambda r: requests.append(r.url))
+    assert Storefront(page).read("combo")["totals"]["items_rub"] == 150
+    assert requests.count(MINICART) == 1
+
+
+@pytest.mark.parametrize("status,expected", [(503, 2), (429, 1), (403, 1)])
+def test_choice_does_not_trust_error_document(page, status, expected):
+    calls = []
+    serve_minicart(page, CART)
+
+    def respond(route):
+        calls.append(route.request.method)
+        route.fulfill(status=status, content_type="text/html", body='<meta charset="utf-8">' + EMPTY_COMBO)
+
+    page.route(MINICART, respond)
+    with pytest.raises(CartError, match="cart_unavailable"):
+        Storefront(page).read("combo")
+    assert len(calls) == expected

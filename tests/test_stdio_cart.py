@@ -24,12 +24,12 @@ _store = {"units": 1}
 @contextmanager
 def offline_browser(path, headless):
     from test_identity import CARD
-    from test_storefront import CART, combo
+    from test_storefront import CART, MINICART, choice_row
 
     # Persist only the first SKU's actual DOM updates across reads and launches.
     pages = {
         "https://aliexpress.ru/account": CARD.replace("Example", "private-account-name"),
-        "https://aliexpress.ru/top": combo(CART),
+        MINICART: choice_row(),
         "https://aliexpress.ru/cart": CART + """<script>
             const qty = document.querySelector('[class*=ProductNumAction__quantity__]');
             qty.textContent = "__UNITS__";
