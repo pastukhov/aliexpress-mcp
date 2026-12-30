@@ -483,3 +483,18 @@ def test_selection_rechecks_stale_readback_without_second_click(kind, outcome):
     if outcome == "switched":
         assert result["reason"] == "account_changed"
         assert "cart" not in result
+
+
+@pytest.mark.parametrize("source", ["card", "productData", "catalog", "private details"])
+def test_add_reports_only_known_throttle_sources(source):
+    class Limited(InteractiveStore):
+        def act(self, *args):
+            raise CartError("rate_limited", rate_limit_source=source)
+
+    store = Limited()
+    cart = execute(store, "get_cart")["regular"]
+    result = add(store, cart, 1)
+    assert result["status"] == "rate_limited"
+    assert result.get("rate_limit_source") == (None if source == "private details" else source)
+    assert "private details" not in json.dumps(result)
+    assert not store.clicks

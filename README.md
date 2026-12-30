@@ -257,9 +257,16 @@ the server can recheck a revision conflict once. It requires the caller's
 original revision and identical rows across both reads. It never retries
 a click to resolve a mismatch.
 
-If the catalog throttles SKU verification, `add_to_cart` returns
-`rate_limited` before clicking. Stop the series and wait several minutes
-before the next run.
+For three consecutive cycles, add `--runs 3`. The script spaces the starts
+of `add_to_cart` calls at least 60 seconds apart, including across cycles.
+This is a test precaution, not a published quota. It adds no delay to
+interactive MCP calls.
+
+If SKU verification is throttled, `add_to_cart` returns `rate_limited`
+before clicking. The `rate_limit_source` field identifies the page (`card`),
+its SKU request (`productData`) or the fallback client (`catalog`).
+The series stops on the first failure. Wait several minutes after a rate
+limit before starting a new series.
 
 Success prints `PASS: both carts restored` and exits with code 0. On failure,
 cleanup attempts to remove only confirmed test lines. Cleanup retries failed reads up to twice for

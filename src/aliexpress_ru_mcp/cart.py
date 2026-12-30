@@ -53,13 +53,15 @@ def snapshot(account: str, kind: str, data: dict) -> dict:
 class CartError(Exception):
     """Known failure before a click. Never expose browser diagnostics."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, rate_limit_source=None):
         self.code = code if code in {
             "logged_out", "challenge", "unknown", "account_changed",
             "cart_unavailable", "interface_changed", "revision_conflict",
             "rate_limited", "sku_unconfirmed", "item_unavailable", "item_not_found",
             "ambiguous_cart", "invalid_argument", "deadline_exceeded",
         } else "unknown"
+        self.rate_limit_source = rate_limit_source if rate_limit_source in (
+            "card", "productData", "catalog") else None
         super().__init__(self.code)
 
 
@@ -198,6 +200,8 @@ def _write(ui, account: str, action: str, params: dict) -> dict:
                 del result["cart"]
             if result["status"] == "updated":
                 return result | {"status": "partial", "reason": exc.code}
+            if exc.code == "rate_limited" and exc.rate_limit_source:
+                result["rate_limit_source"] = exc.rate_limit_source
             return result | {"status": exc.code}
         except Exception:
             # The click may have succeeded. Only the readback can confirm it.

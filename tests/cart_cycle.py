@@ -97,7 +97,25 @@ def mismatch(expected, actual):
     return ", ".join(sorted(totals)) or "revision", bool(totals)
 
 
-async def run(open_session=connect):
+async def series(runs, open_session=connect):
+    last_add = None
+
+    async def pace():
+        nonlocal last_add
+        if last_add is not None:
+            delay = 60 - (monotonic() - last_add)
+            if delay > 0:
+                print(f"Waiting {delay:.1f}s before next SKU check", flush=True)
+                await sleep(delay)
+        last_add = monotonic()
+
+    for index in range(1, runs + 1):
+        print(f"Cycle {index}/{runs}", flush=True)
+        await run(open_session, pace)
+        print("PASS: both carts restored", flush=True)
+
+
+async def run(open_session=connect, before_add=None):
     owned = {}
     async with open_session() as call:
         require((await call("auth_status"))["status"] == "authenticated", "Sign in first")
@@ -110,6 +128,8 @@ async def run(open_session=connect):
         nonlocal current
         before = current
         result = await call(name, revision=before[kind]["revision"], **args)
+        if name == "add_to_cart" and result["status"] == "rate_limited":
+            raise Failure(f"{name}: rate_limited ({result.get('rate_limit_source', 'unknown')})")
         if name == "add_to_cart" and result["status"] == "updated":
             matches = [r for r in result["cart"]["items"] if all(
                 r[k] == args[k] for k in ("item_id", "source_id", "sku_id"))]
@@ -145,6 +165,8 @@ async def run(open_session=connect):
                     "Unexpected quantity or selection")
 
     async def add(kind, product):
+        if before_add:
+            await before_add()
         await change(kind, "add_to_cart", cart_type=kind, quantity=1, **product)
         return next(reversed(owned))
 
@@ -206,11 +228,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--live", action="store_true", required=True,
                         help="Temporarily add, change and remove real test products")
-    parser.parse_args()
+    parser.add_argument("--runs", type=int, default=1, help="Consecutive cycles, stop on failure")
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
     try:
-        anyio.run(run)
+        anyio.run(series, args.runs)
     except Failure as exc:
         sys.exit(f"FAIL: {exc}")
     except (Exception, KeyboardInterrupt) as exc:
         sys.exit(f"FAIL: {type(exc).__name__}. Check both carts.")
-    print("PASS: both carts restored")

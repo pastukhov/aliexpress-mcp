@@ -203,12 +203,12 @@ def _card_options(requests, responses, item_id, source_id, sku_id):
         raise CartError("sku_unconfirmed")
     response = responses.get(request)
     if response and response.status == 429:
-        raise CartError("rate_limited")
+        raise CartError("rate_limited", rate_limit_source="productData")
     if not response or response.status != 200:
         raise CartError("sku_unconfirmed")
     body = response.text()
     if any(marker in body[:3000] for marker in client.THROTTLE_MARKERS):
-        raise CartError("rate_limited")
+        raise CartError("rate_limited", rate_limit_source="productData")
     return _verified_options(json.loads(body)["data"], item_id, source_id, sku_id)
 
 
@@ -446,7 +446,9 @@ class Storefront:
         self.page.on("request", observe)
         self.page.on("response", received)
         try:
-            self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+            response = self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+            if response and response.status == 429:
+                raise CartError("rate_limited", rate_limit_source="card")
             self._check(urlsplit(url).path, "sku_unconfirmed")
             ids = row["item_id"], row["source_id"], row["sku_id"]
             try:
@@ -467,7 +469,7 @@ class Storefront:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     expected = pool.submit(_catalog_options, *ids).result()
         except client.RateLimited:
-            raise CartError("rate_limited") from None
+            raise CartError("rate_limited", rate_limit_source="catalog") from None
         except CartError:
             raise
         except Exception:
