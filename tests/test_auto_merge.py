@@ -207,3 +207,15 @@ def test_reopened_pr_waits_for_new_ci_on_same_sha(tmp_path):
     result = observe(tmp_path, samples)
     assert result.returncode == 0, result.stderr
     assert "CI 42 passed, Actions merged PR #18" in result.stdout
+
+
+def test_reopened_pr_confirms_new_failure_before_reporting_block(tmp_path):
+    previous = RED | {"id": 41}
+    # The old failure must not satisfy the 30-second observation window
+    # while the reopened PR's checks are still running.
+    samples = [([previous], ENABLED)] + [([previous, PENDING], ENABLED)] * 5
+    samples.append(([previous, RED], ENABLED))
+    result = observe(tmp_path, samples)
+    assert result.returncode == 0, result.stderr
+    assert "CI 42: failure" in result.stdout
+    assert "PR #18 remains open and blocked" in result.stdout
