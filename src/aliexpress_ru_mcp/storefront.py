@@ -1,6 +1,7 @@
 """Small, account-only Playwright adapter for the Russian storefront."""
 from __future__ import annotations
 
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -185,8 +186,32 @@ def _catalog_options(item_id, source_id, sku_id):
     catalog = client.public_client()
     city, _ = catalog.city(None)
     pd, used_source = catalog.product_data(item_id, source_id, city, sku_id)
-    if (str(pd.get("id")) != str(item_id) or used_source != source_id
-            or str(pd.get("sourceId")) != str(source_id)):
+    if used_source != source_id:
+        raise CartError("sku_unconfirmed")
+    return _verified_options(pd, item_id, source_id, sku_id)
+
+
+def _card_options(requests, responses, item_id, source_id, sku_id):
+    if len(requests) != 1:
+        raise CartError("sku_unconfirmed")
+    request = requests[0]
+    query = parse_qs(urlsplit(request.url).query, keep_blank_values=True)
+    if (query.get("productId") != [str(item_id)] or query.get("sourceId") != [str(source_id)]
+            or query.get("sku_id") != [sku_id]):
+        raise CartError("sku_unconfirmed")
+    response = responses.get(request)
+    if response and response.status == 429:
+        raise CartError("rate_limited")
+    if not response or response.status != 200:
+        raise CartError("sku_unconfirmed")
+    body = response.text()
+    if any(marker in body[:3000] for marker in client.THROTTLE_MARKERS):
+        raise CartError("rate_limited")
+    return _verified_options(json.loads(body)["data"], item_id, source_id, sku_id)
+
+
+def _verified_options(pd, item_id, source_id, sku_id):
+    if str(pd.get("id")) != str(item_id) or str(pd.get("sourceId")) != str(source_id):
         raise CartError("sku_unconfirmed")
     offers = parse.sku_list(pd)
     axes = pd["skuInfo"]["propertyList"]
@@ -390,24 +415,52 @@ class Storefront:
         url = parse.variant_url(row["item_id"], row["source_id"], row["sku_id"])
         if not url:
             raise CartError("sku_unconfirmed")
-        self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-        self._check(urlsplit(url).path, "sku_unconfirmed")
-        check_deadline(self.deadline)
-        # Minting a public session may start another synchronous Playwright
-        # instance, so keep it off the account browser's thread.
+        # Observe only this navigation. Never share signed-in responses with
+        # the anonymous catalog client or cache them across cart operations.
+        requests = []
+        responses = {}
+
+        def observe(request):
+            if (request.url.partition("?")[0] == client.PRODUCT_URL
+                    and request.method == "GET" and request.frame == self.page.main_frame):
+                requests.append(request)
+
+        def received(response):
+            if response.request in requests:
+                responses[response.request] = response
+
+        self.page.on("request", observe)
+        self.page.on("response", received)
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                expected = pool.submit(_catalog_options, row["item_id"], row["source_id"],
-                                       row["sku_id"]).result()
-            self.page.get_by_test_id("HazeProductPrice").first.wait_for(timeout=_TIMEOUT)
+            self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+            self._check(urlsplit(url).path, "sku_unconfirmed")
+            ids = row["item_id"], row["source_id"], row["sku_id"]
+            try:
+                self.page.get_by_test_id("HazeProductPrice").first.wait_for(timeout=_TIMEOUT)
+            except TimeoutError:
+                # A throttled card may never render the price.
+                if requests:
+                    _card_options(requests, responses, *ids)
+                raise
+            # The site can replace the requested SKU during hydration.
+            self.page.wait_for_timeout(350)
+            check_deadline(self.deadline)
+            if requests:
+                expected = _card_options(requests, responses, *ids)
+            else:
+                # A server-rendered card may not fetch productData. Minting a
+                # public session can require Playwright on its own thread.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    expected = pool.submit(_catalog_options, *ids).result()
         except client.RateLimited:
             raise CartError("rate_limited") from None
         except CartError:
             raise
         except Exception:
             raise CartError("sku_unconfirmed") from None
-        # The site can replace the requested sku_id while hydrating the card.
-        self.page.wait_for_timeout(350)
+        finally:
+            self.page.remove_listener("request", observe)
+            self.page.remove_listener("response", received)
         check_deadline(self.deadline)
         self._guard()
         button = self._purchase_button(kind)

@@ -98,10 +98,12 @@ The server keeps one private Chrome profile per OS user under
 `$XDG_STATE_HOME/aliexpress-ru-mcp/chrome` (default
 `~/.local/state/aliexpress-ru-mcp/chrome`, mode 0700). It persists across
 server restarts. The account browser runs in the background after sign-in
-and uses neither your everyday Chrome profile nor `AE_PROXY`. Adding a new
-item separately checks public product and variant IDs through the search
-client. If the catalog is unavailable, the variant mismatches or the quantity
-cannot be verified, the server refuses to add the item.
+and uses neither your everyday Chrome profile nor `AE_PROXY`. When adding a new
+item, MCP checks the item, source, SKU, stock and visible options against
+the product page's own `productData` response. Only pages that make no
+such request need a separate public catalog lookup. Ambiguous responses,
+variant mismatches and rate limits block the action. Card responses are
+never cached across operations.
 
 Use `login` when switching accounts and read the cart again. Session checks
 combine a random login key with the display name. Switching accounts outside
