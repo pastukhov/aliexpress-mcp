@@ -37,6 +37,13 @@ uv sync --locked --extra dev
 .venv/bin/python -m pytest -q -m "not live"
 ```
 
+To test the pending-check path, mark an owner draft ready while CI is
+running. Confirm that GitHub Actions enables squash auto-merge and the
+PR stays open. A passing **Verify auto-merge** at this stage confirms
+activation only. If any required check fails, verify that the PR remains
+blocked and `main` is unchanged. After fixing the failure, compare the
+merge time with the last required check on the new head SHA.
+
 Use synthetic or anonymized fixtures for account and cart changes. Keep Chrome
 profiles, session data and personal order information out of commits and logs.
 
