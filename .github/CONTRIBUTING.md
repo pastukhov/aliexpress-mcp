@@ -32,7 +32,9 @@ PR CI run on that branch and head SHA. Enabling auto-merge is not a pass.
   The observer compares the merge timestamp with all three required Python
   jobs. Update their names in the observer if the branch rules change.
 - A new head, closure without merge or return to draft supersedes the
-  observation. Cancelled or missing CI cannot confirm either outcome.
+  observation. Reopening cancels any remaining observer for that PR and
+  ignores CI runs created before the reopen event, even on the same SHA.
+  A cancelled or missing current CI run cannot confirm either outcome.
 
 Keep this read-only observer optional so the merge never waits for itself.
 

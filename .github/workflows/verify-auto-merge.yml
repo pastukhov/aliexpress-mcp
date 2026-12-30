@@ -11,6 +11,10 @@ permissions:
   actions: read
   pull-requests: read
 
+concurrency:
+  group: verify-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     if: >-
@@ -27,6 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REOPENED_AT: ${{ github.event.action == 'reopened' && github.event.pull_request.updated_at || '' }}
         shell: python
         run: |
           import json
@@ -37,6 +42,7 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           number = int(os.environ["PR_NUMBER"])
           sha = os.environ["HEAD_SHA"]
+          reopened_at = os.environ["REOPENED_AT"]
 
           def fail(message):
               print(f"::error::PR #{number} ({sha}): {message}")
@@ -50,6 +56,7 @@ jobs:
               # GitHub sometimes returns an empty pull_requests array for a PR run.
               matches = [r for r in runs["workflow_runs"]
                          if r["head_sha"] == sha and r["head_branch"] == branch
+                         and (not reopened_at or r["created_at"] >= reopened_at)
                          and r["head_repository"]["full_name"] == repo
                          and (not r["pull_requests"] or any(
                              p["number"] == number for p in r["pull_requests"]))]
