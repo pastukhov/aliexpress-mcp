@@ -206,6 +206,11 @@ def _write(ui, account: str, action: str, params: dict) -> dict:
         progress["status"] = "outcome_unknown"
         try:
             after = _read(ui, account, kind)
+            if op == "select" and after["revision"] == cart["revision"]:
+                # Selection persistence can lag the first readback. Confirm
+                # once more with a fresh identity, never repeat the click.
+                check_deadline(getattr(ui, "deadline", None))
+                after = _read(ui, account, kind)
         except Exception as exc:
             del result["cart"]
             return result | {"status": "outcome_unknown", "next": "get_cart",
@@ -230,13 +235,17 @@ def execute(ui, action: str, **params) -> dict:
             result = {"status": "ok"}
             for kind in _KINDS:
                 try:
-                    result[kind] = _read(ui, account, kind)
+                    # Both reads run under one exclusive profile lock. Hold
+                    # the snapshots until the final account check succeeds.
+                    result[kind] = snapshot(account, kind, ui.read(kind))
                 except CartError as exc:
                     if exc.code not in ("cart_unavailable", "interface_changed"):
                         raise
                     result[kind] = {"status": exc.code, "cart_type": kind}
                 except Exception:
                     result[kind] = {"status": "unknown", "cart_type": kind}
+            if _identity(ui) != account:
+                raise CartError("account_changed")
             return result
         return _write(ui, account, action, params)
     except CartError as exc:

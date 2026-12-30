@@ -59,7 +59,7 @@ def offline_browser(path, headless):
         else:
             if route.request.url == "https://aliexpress.ru/account":
                 account_reads += 1
-                # The check after reading the regular cart must wait for the name.
+                # The second account check must still wait for the name.
                 if account_reads == 2:
                     html = CARD.replace("Example", "&nbsp;") + """
                         <script>setTimeout(() => document.querySelector("span").textContent =
@@ -73,6 +73,7 @@ def offline_browser(path, headless):
         ) as context:
             context.route("**/*", intercept)
             yield context.new_page()
+            print(f"account_reads={account_reads}", file=sys.stderr, flush=True)
 
 
 async def check_cart(log):
@@ -114,7 +115,12 @@ def test_stdio_cart_revision_and_readback(tmp_path):
         pytest.skip("offline stdio cart test requires Chrome or Chromium")
     with (tmp_path / "stderr").open("w") as log:
         anyio.run(check_cart, log)
-    assert "private-account-name" not in (tmp_path / "stderr").read_text()
+    messages = (tmp_path / "stderr").read_text()
+    assert "private-account-name" not in messages
+    # get_cart, quantity change, stale revision with recheck, get_cart
+    assert [line for line in messages.splitlines() if line.startswith("account_reads=")] == [
+        "account_reads=2", "account_reads=3", "account_reads=3", "account_reads=2",
+    ]
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ from .navigation import read_once
 
 _TIMEOUT = 6_000
 _SELECT_WAIT = 3.0
+# A post-read check is usable only during synchronous planning for this click.
+_MAX_GUARD_AGE = 0.25
 
 # Capture all fields together: a React update between independent locator reads
 # could otherwise associate the price or checked state with a different SKU.
@@ -309,16 +311,25 @@ class Storefront:
         self.deadline = deadline
         self._cart_path = ""
         self._account = None
+        self._verified_at = None
+        self._document = None
         self._before = None
 
     def identity(self):
+        self._verified_at = None
         status, account = identity(self.page)
-        if self._account is None and status == "authenticated":
-            self._account = account
+        if status == "authenticated" and account:
+            if self._account is None:
+                self._account = account
+            elif self._account == account and self._before is not None:
+                # _read verifies the account immediately after each snapshot.
+                # Only the very next control on that snapshot can use it.
+                self._verified_at = monotonic()
         return status, account
 
     def _guard(self):
-        status, account = self.identity()
+        self._verified_at = None
+        status, account = identity(self.page)
         if status != "authenticated":
             raise CartError(status)
         if not account or account != self._account:
@@ -366,6 +377,8 @@ class Storefront:
         return "/minicart"
 
     def read(self, kind: str) -> dict:
+        self._verified_at = None
+        self._document = None
         self._before = None
         try:
             if kind == "combo":
@@ -384,6 +397,7 @@ class Storefront:
             handle = self.page.wait_for_function(_CART, arg=kind, polling=100, timeout=timeout)
             self._check(self._cart_path)
             data = _decode(handle.get_property("data").json_value())
+            self._document = handle.evaluate_handle("() => document")
         except TimeoutError:
             raise CartError("interface_changed" if kind == "regular" else "cart_unavailable") from None
         except Error:
@@ -526,11 +540,13 @@ class Storefront:
         check_deadline(self.deadline)
         backdrop.click(position={"x": 10, "y": 10}, timeout=_TIMEOUT)
         overlay.wait_for(state="hidden", timeout=_TIMEOUT)
+        self._guard()
 
     def _cart_dialogs(self, kind):
         return int(kind == "combo" and self._cart_path == "/top")
 
     def _control(self, kind, operation, row):
+        verified_at, self._verified_at = self._verified_at, None
         if operation == "remove":
             if row["quantity"] != 1:
                 raise CartError("revision_conflict")
@@ -540,7 +556,15 @@ class Storefront:
             if self._target(kind, row, adding=True) is not None:
                 raise CartError("revision_conflict")
             return None, self._product(kind, row)
-        self._guard()
+        if verified_at is None or monotonic() - verified_at > _MAX_GUARD_AGE:
+            self._guard()
+        else:
+            try:
+                same_document = self.page.evaluate("doc => doc === document", self._document)
+            except Error:
+                same_document = False
+            if not same_document:
+                self._guard()
         if kind == "regular":
             self._dismiss_city_hint()
         target = self._target(kind, row)

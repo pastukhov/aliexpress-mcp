@@ -1051,3 +1051,46 @@ def test_verify_card_response_without_second_catalog_request(page, ui, catalog, 
             ui.act(kind, "add", NEW)
         assert not page.evaluate("window.clicked")
     assert calls == ["card"]
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+def test_one_account_check_between_snapshot_and_cart_click(ui, page, monkeypatch, kind):
+    serve(page, CART if kind == "regular" else combo(CART))
+    if kind == "combo":
+        legacy_modal_only(page)
+    probes = []
+    monkeypatch.setattr(storefront, "identity", lambda p: probes.append(p) or ("authenticated", "A"))
+    ui.identity()
+    second = ui.read(kind)["items"][1]
+    ui.identity()
+    ui.act(kind, "decrement", second)
+    assert len(probes) == 2
+    # Another click cannot reuse a previous verification.
+    monkeypatch.setattr(storefront, "identity", lambda p: ("authenticated", "B"))
+    with pytest.raises(CartError, match="account_changed"):
+        ui.act(kind, "decrement", second)
+
+
+def test_late_click_requires_a_new_account_check(ui, page, monkeypatch):
+    serve(page, CART)
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    ui.identity()
+    now = storefront.monotonic()
+    monkeypatch.setattr(storefront, "monotonic", lambda: now + 1)
+    monkeypatch.setattr(storefront, "identity", lambda p: ("authenticated", "B"))
+    with pytest.raises(CartError, match="account_changed"):
+        ui.act("regular", "decrement", second)
+    assert page.locator("[class*=ProductNumAction__quantity__]").last.inner_text() == "2"
+
+
+def test_reload_of_identical_cart_invalidates_account_check(ui, page, monkeypatch):
+    serve(page, CART)
+    ui.identity()
+    second = ui.read("regular")["items"][1]
+    ui.identity()
+    page.reload()
+    monkeypatch.setattr(storefront, "identity", lambda p: ("authenticated", "B"))
+    with pytest.raises(CartError):
+        ui.act("regular", "decrement", second)
+    assert page.locator("[class*=ProductNumAction__quantity__]").last.inner_text() == "2"

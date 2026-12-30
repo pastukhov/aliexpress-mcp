@@ -426,3 +426,60 @@ def test_preflight_refuses_changed_lines_even_if_second_revision_matches():
                      revision=cart["revision"])
     assert result["status"] == "revision_conflict"
     assert not store.clicks
+
+
+def test_get_cart_brackets_both_reads_with_fresh_account_checks():
+    store = Store(item())
+    events = []
+    read = store.read
+    store.identity = lambda: events.append("identity") or ("authenticated", store.account)
+    store.read = lambda kind: events.append(kind) or read(kind)
+    for _ in range(2):
+        result = execute(store, "get_cart")
+        assert result["regular"]["status"] == result["combo"]["status"] == "ok"
+    assert events == ["identity", "regular", "combo", "identity"] * 2
+
+
+@pytest.mark.parametrize("status", ["logged_out", "challenge", "unknown", "authenticated"])
+def test_failed_second_cart_still_rechecks_identity(status):
+    store = Store(item())
+    read = store.read
+
+    def switch(kind):
+        if kind == "combo":
+            store.status = status
+            store.account = "other"
+            raise CartError("cart_unavailable")
+        return read(kind)
+
+    store.read = switch
+    expected = "account_changed" if status == "authenticated" else status
+    assert execute(store, "get_cart") == {"status": expected}
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+@pytest.mark.parametrize("outcome", ["delayed", "unchanged", "switched"])
+def test_selection_rechecks_stale_readback_without_second_click(kind, outcome):
+    class Lagging(InteractiveStore):
+        confirmations = 0
+
+        def read(self, cart_type):
+            if self.clicks:
+                self.confirmations += 1
+                if self.confirmations == 1 or outcome == "unchanged":
+                    return {"items": [item()]}
+                if outcome == "switched":
+                    self.account = "other"
+            return super().read(cart_type)
+
+    store = Lagging()
+    store.rows[kind] = [item()]
+    before = execute(store, "get_cart")[kind]
+    result = execute(store, "select_cart_items", cart_type=kind, revision=before["revision"],
+                     changes=[{"line_id": before["items"][0]["line_id"], "selected": True}])
+    assert store.clicks == [(kind, "select", "101")]
+    assert store.confirmations == 2
+    assert result["status"] == ("updated" if outcome == "delayed" else "outcome_unknown")
+    if outcome == "switched":
+        assert result["reason"] == "account_changed"
+        assert "cart" not in result
