@@ -195,3 +195,15 @@ def test_dependabot_observer(tmp_path, conclusion, expected):
     result = observe(tmp_path, [([run], pr), ([done], final)])
     assert result.returncode == 0, result.stderr
     assert expected in result.stdout
+
+
+def test_reopened_pr_waits_for_new_ci_on_same_sha(tmp_path):
+    previous = GREEN | {"id": 41}
+    # The first poll may precede the new run. Keep both in the API response
+    # longer than the old run's three-minute merge window, oldest first.
+    samples = [([previous], ENABLED)]
+    samples += [([previous, PENDING], ENABLED)] * 20
+    samples += [([previous, GREEN], ENABLED), ([previous, GREEN], MERGED)]
+    result = observe(tmp_path, samples)
+    assert result.returncode == 0, result.stderr
+    assert "CI 42 passed, Actions merged PR #18" in result.stdout
