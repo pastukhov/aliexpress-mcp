@@ -14,6 +14,19 @@ To troubleshoot a PR that stays open, check the **PR ready** run for the
 branch, then the **Auto-merge** run on `main`. A successful Auto-merge run
 can leave a draft open. Check the PR state and required checks as well.
 
+Every CI run tests the workflow triggers, permissions and merge decisions.
+To run just these tests on Linux with Bash, jq and the dev dependencies,
+use `.venv/bin/python -m pytest -q tests/test_auto_merge.py`. They run the
+workflow scripts against synthetic PRs with a fake GitHub CLI.
+
+For an end-to-end check, leave a same-repository owner PR in draft until CI
+and Auto-merge finish. Confirm it stays open, then mark it ready when safe
+to merge. **Verify auto-merge** independently watches that revision for
+three minutes. It reports whether GitHub Actions merged it or enabled
+auto-merge while checks are pending. A new revision, closure or return to
+draft ends the check as superseded. Keep this read-only observer optional
+so the merge never waits for its own verification.
+
 The required GitHub Actions checks run the offline suite on Python 3.10, 3.12
 and 3.13. The branch must be current with `main`. To reproduce the tests on
 Linux with Google Chrome and uv installed, run

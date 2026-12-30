@@ -1,0 +1,46 @@
+name: Verify auto-merge
+
+# Independent of PR ready and Auto-merge so a missing run is observable.
+# Never make this a required check: it observes the result of the merge.
+on:
+  pull_request:
+    branches: [main]
+    types: [ready_for_review]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  verify:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that Actions merged this revision or enabled auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..19}; do
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+            state=$(jq -er --arg sha "$HEAD_SHA" '
+              if .head.sha != $sha or .draft then "superseded"
+              elif .merged then
+                if .merged_by.login == "github-actions[bot]" then "merged" else "manual" end
+              elif .state == "closed" then "superseded"
+              elif .auto_merge.enabled_by.login == "github-actions[bot]" then "enabled"
+              else "waiting" end' <<< "$pr")
+            case "$state" in
+              merged|enabled) echo "Auto-merge $state for PR #$PR_NUMBER"; exit 0 ;;
+              superseded) echo "Check superseded by PR changes"; exit 0 ;;
+              manual) echo "::error::PR merged outside GitHub Actions"; exit 1 ;;
+            esac
+            if (( attempt < 19 )); then sleep 10; fi
+          done
+          echo "::error::No auto-merge for PR #$PR_NUMBER after 3 minutes. Check PR ready, Auto-merge and branch rules."
+          exit 1
