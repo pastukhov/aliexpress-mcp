@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -50,10 +51,9 @@ def test_merge_events_and_permissions():
     assert all("uses" not in step for j in (job, signal) for step in j["steps"])
 
 
-def run_step(tmp_path, workflow_name, job, data, number="18"):
+def run_merge(tmp_path, data, number):
     # No real gh, network clients, tokens or user configuration on this PATH.
     (tmp_path / "jq").symlink_to(shutil.which("jq"))
-    (tmp_path / "sleep").symlink_to(shutil.which("true"))
     gh = tmp_path / "gh"
     gh.write_text("""#!/bin/bash
 case "$1" in
@@ -64,8 +64,8 @@ case "$1" in
 esac
 """)
     gh.chmod(0o700)
-    script = workflow(workflow_name)["jobs"][job]["steps"][0]["run"]
-    endpoint = f"commits/{SHA}/pulls" if job == "merge" else f"pulls/{number}"
+    script = workflow("auto-merge")["jobs"]["merge"]["steps"][0]["run"]
+    endpoint = f"commits/{SHA}/pulls"
     return subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script], cwd=tmp_path,
         env=dict(PATH=str(tmp_path), DATA=json.dumps(data), HEAD_SHA=SHA,
@@ -89,7 +89,7 @@ esac
     ([PR | {"user": {"login": "dependabot[bot]", "id": 1}}], "", False),
 ])
 def test_merge_decision(tmp_path, prs, number, accepted):
-    result = run_step(tmp_path, "auto-merge", "merge", prs, number)
+    result = run_merge(tmp_path, prs, number)
     assert result.returncode == 0, result.stderr
     command = f"pr merge 18 --repo owner/project --match-head-commit {SHA} --auto --squash"
     assert result.stdout.strip() == (command if accepted else "")
@@ -97,28 +97,84 @@ def test_merge_decision(tmp_path, prs, number, accepted):
 
 def test_observer_is_independent_and_read_only():
     observer = workflow("verify-auto-merge")
-    assert observer["on"] == workflow("pr-ready")["on"]
-    assert observer["permissions"] == {"pull-requests": "read"}
+    assert observer["on"] == {"pull_request": {
+        "branches": ["main"], "types": ["ready_for_review", "synchronize"]}}
+    assert observer["permissions"] == {"actions": "read", "pull-requests": "read"}
     job = observer["jobs"]["verify"]
     assert "permissions" not in job
-    assert job["if"] == workflow("pr-ready")["jobs"]["ready"]["if"]
+    assert job["if"] == "!github.event.pull_request.draft && " + workflow("pr-ready")["jobs"]["ready"]["if"]
+    assert job["steps"][0]["shell"] == "python"
     assert len(job["steps"]) == 1 and "uses" not in job["steps"][0]
     env = job["steps"][0]["env"]
     assert env["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
     assert env["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
 
 
-@pytest.mark.parametrize("change, expected", [
-    ({"merged": True, "merged_by": {"login": "github-actions[bot]"}}, "merged"),
-    ({"merged": True, "merged_by": {"login": "owner"}}, "error"),
-    ({"auto_merge": {"enabled_by": {"login": "github-actions[bot]"}}}, "enabled"),
-    ({"auto_merge": {"enabled_by": {"login": "owner"}}}, "error"),
-    ({"draft": True}, "superseded"),
-    ({"head": {"sha": "b" * 40}}, "superseded"),
-    ({"state": "closed"}, "superseded"),
-    ({}, "error"),
+PENDING = {"id": 42, "status": "in_progress", "head_sha": SHA,
+           "head_repository": REPO, "head_branch": "feature", "pull_requests": []}
+GREEN = PENDING | {"status": "completed", "conclusion": "success"}
+RED = GREEN | {"conclusion": "failure"}
+ENABLED = PR | {"head": PR["head"] | {"ref": "feature"}, "mergeable_state": "blocked",
+                "auto_merge": {"enabled_by": {"login": "github-actions[bot]"}}}
+MERGED = ENABLED | {"state": "closed", "merged": True, "merged_at": "2026-01-01T10:00:02Z",
+                    "merged_by": {"login": "github-actions[bot]"}}
+
+
+def observe(tmp_path, samples, versions="3.10 3.12 3.13"):
+    # Run the workflow's Python in a child with no credentials. Each sleep
+    # advances one synthetic API snapshot. The final snapshot repeats.
+    script = workflow("verify-auto-merge")["jobs"]["verify"]["steps"][0]["run"]
+    harness = """
+import json, os, subprocess, time
+samples = json.loads(os.environ["SAMPLES"])
+def api(command, **kwargs):
+    runs, pr = samples[0]
+    assert command[:2] == ["gh", "api"]
+    base = "repos/owner/project/"
+    responses = {
+        base + "pulls/18": pr,
+        base + "actions/workflows/ci.yml/runs?event=pull_request&head_sha=" + os.environ["HEAD_SHA"]:
+            {"workflow_runs": runs},
+        base + "actions/runs/42/jobs": {"jobs": [
+            {"name": "Python " + v, "conclusion": "success", "completed_at": "2026-01-01T10:00:01Z"}
+            for v in os.environ["VERSIONS"].split()]},
+    }
+    return json.dumps(responses[command[2]])
+subprocess.check_output = api
+time.sleep = lambda _: samples.pop(0) if len(samples) > 1 else None
+"""
+    return subprocess.run([sys.executable, "-I", "-c", harness + script], cwd=tmp_path,
+                          env=dict(PATH="", VERSIONS=versions, SAMPLES=json.dumps(samples), HEAD_SHA=SHA,
+                                   GITHUB_REPOSITORY="owner/project", PR_NUMBER="18"),
+                          capture_output=True, text=True, timeout=5)
+
+
+@pytest.mark.parametrize("samples, expected", [
+    ([([], ENABLED), ([PENDING], ENABLED), ([GREEN], ENABLED), ([GREEN], MERGED)], "merged"),
+    ([([PENDING], ENABLED), ([RED], ENABLED)], "blocked"),
+    ([([RED], ENABLED), ([RED], MERGED)], "error"),
+    ([([RED], ENABLED | {"mergeable_state": "clean"})], "error"),
+    ([([GREEN], ENABLED)], "error"),
+    ([([PENDING], ENABLED)], "error"),
+    ([([], ENABLED)], "error"),
+    ([([GREEN], MERGED | {"merged_by": {"login": "owner"}})], "error"),
+    ([([GREEN], MERGED | {"merged_at": "2026-01-01T09:59:59Z"})], "error"),
+    ([([GREEN | {"conclusion": "cancelled"}], ENABLED)], "error"),
+    ([([GREEN | {"head_sha": "wrong"}], MERGED)], "error"),
+    ([([GREEN | {"head_branch": "other"}], MERGED)], "error"),
+    ([([GREEN | {"pull_requests": [{"number": 99}]}], MERGED)], "error"),
+    ([([RED, PENDING | {"id": 43}], ENABLED)], "error"),
+    ([([RED], ENABLED | {"draft": True})], "superseded"),
+    ([([PENDING], ENABLED | {"head": {"sha": "new"}})], "superseded"),
+    ([([PENDING], ENABLED | {"state": "closed"})], "superseded"),
 ])
-def test_observer(tmp_path, change, expected):
-    result = run_step(tmp_path, "verify-auto-merge", "verify", PR | change)
+def test_observer(tmp_path, samples, expected):
+    result = observe(tmp_path, samples)
     assert result.returncode == (1 if expected == "error" else 0), result.stderr
-    assert expected in result.stdout
+    assert expected in result.stdout, result.stderr
+
+
+def test_missing_required_job(tmp_path):
+    result = observe(tmp_path, [([GREEN], MERGED)], versions="3.10 3.13")
+    assert result.returncode == 1
+    assert "Missing" in result.stdout
