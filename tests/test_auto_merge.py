@@ -102,6 +102,10 @@ def test_observer_is_independent_and_read_only():
     assert observer["on"] == {"pull_request": {
         "branches": ["main"], "types": ["opened", "reopened", "ready_for_review", "synchronize"]}}
     assert observer["permissions"] == {"actions": "read", "pull-requests": "read"}
+    assert observer["concurrency"] == {
+        "group": "verify-auto-merge-${{ github.event.pull_request.number }}",
+        "cancel-in-progress": "true",
+    }
     job = observer["jobs"]["verify"]
     assert "permissions" not in job
     assert job["if"] == "!github.event.pull_request.draft && " + workflow("pr-ready")["jobs"]["ready"]["if"]
@@ -110,6 +114,8 @@ def test_observer_is_independent_and_read_only():
     env = job["steps"][0]["env"]
     assert env["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
     assert env["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
+    assert env["REOPENED_AT"] == (
+        "${{ github.event.action == 'reopened' && github.event.pull_request.updated_at || '' }}")
 
 
 PENDING = {"id": 42, "status": "in_progress", "head_sha": SHA,
@@ -122,7 +128,7 @@ MERGED = ENABLED | {"state": "closed", "merged": True, "merged_at": "2026-01-01T
                     "merged_by": {"login": "github-actions[bot]"}}
 
 
-def observe(tmp_path, samples, versions="3.10 3.12 3.13"):
+def observe(tmp_path, samples, versions="3.10 3.12 3.13", reopened_at=""):
     # Run the workflow's Python in a child with no credentials. Each sleep
     # advances one synthetic API snapshot. The final snapshot repeats.
     script = workflow("verify-auto-merge")["jobs"]["verify"]["steps"][0]["run"]
@@ -146,7 +152,8 @@ subprocess.check_output = api
 time.sleep = lambda _: samples.pop(0) if len(samples) > 1 else None
 """
     return subprocess.run([sys.executable, "-I", "-c", harness + script], cwd=tmp_path,
-                          env=dict(PATH="", VERSIONS=versions, SAMPLES=json.dumps(samples), HEAD_SHA=SHA,
+                          env=dict(PATH="", VERSIONS=versions, REOPENED_AT=reopened_at,
+                                   SAMPLES=json.dumps(samples), HEAD_SHA=SHA,
                                    GITHUB_REPOSITORY="owner/project", PR_NUMBER="18"),
                           capture_output=True, text=True, timeout=5)
 
@@ -219,3 +226,17 @@ def test_reopened_pr_confirms_new_failure_before_reporting_block(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "CI 42: failure" in result.stdout
     assert "PR #18 remains open and blocked" in result.stdout
+
+
+def test_reopen_ignores_cancelled_run_before_new_ci_is_visible(tmp_path):
+    reopened = "2026-01-01T09:59:30Z"
+    old = PENDING | {"id": 41, "created_at": "2026-01-01T09:59:00Z"}
+    cancelled = old | {"status": "completed", "conclusion": "cancelled"}
+    new = PENDING | {"created_at": reopened}
+    passed = new | {"status": "completed", "conclusion": "success"}
+    samples = [([old], ENABLED), ([cancelled], ENABLED),
+               ([new, cancelled], ENABLED), ([cancelled, passed], MERGED)]
+    result = observe(tmp_path, samples, reopened_at=reopened)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "CI 41:" not in result.stdout
+    assert "CI 42 passed" in result.stdout
