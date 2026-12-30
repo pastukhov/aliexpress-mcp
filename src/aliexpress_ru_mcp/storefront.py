@@ -400,6 +400,8 @@ class Storefront:
                 expected = pool.submit(_catalog_options, row["item_id"], row["source_id"],
                                        row["sku_id"]).result()
             self.page.get_by_test_id("HazeProductPrice").first.wait_for(timeout=_TIMEOUT)
+        except client.RateLimited:
+            raise CartError("rate_limited") from None
         except CartError:
             raise
         except Exception:

@@ -100,3 +100,77 @@ def test_stdio_preserves_failure_message(tmp_path, monkeypatch):
 
     with pytest.raises(cycle.Failure, match="combo: cart_unavailable"):
         anyio.run(fail)
+
+
+@pytest.mark.parametrize("drift", ["temporary", "persistent", "selection", "price"])
+def test_verify_readback_without_replaying_clicks(drift, capsys):
+    shop = Shop()
+    initial = execute(shop, "get_cart")
+    reads = []
+
+    def perturb(store, name, result):
+        if name != "get_cart" or len(store.clicks) != 3:
+            return result
+        reads.append(name)
+        if len(reads) > (2 if drift == "persistent" else 1):
+            return result
+        cart = result["regular"]
+        cart["revision"] = "private-revision"
+        if drift == "selection":
+            cart["items"][-1]["selected"] = True
+        elif drift == "price":
+            cart["items"][-1]["price_rub"] += 1
+        else:
+            cart["totals"]["items_rub"] = 123456
+        return result
+
+    shop.failure = perturb
+    if drift == "temporary":
+        anyio.run(cycle.run, shop.connect)
+        assert len(reads) == 2
+        assert sum(name == "select_cart_items" for name, _ in shop.calls) == 5
+        assert "items_rub" in capsys.readouterr().out
+    else:
+        field = {"selection": "selected", "persistent": "items_rub", "price": "price_rub"}[drift]
+        with pytest.raises(cycle.Failure, match=field) as failure:
+            anyio.run(cycle.run, shop.connect)
+        assert "private-revision" not in str(failure.value)
+        assert "123456" not in str(failure.value)
+        # One additional read before cleanup only for totals.
+        assert len(reads) == (3 if drift == "persistent" else 2)
+    shop.failure = None
+    assert execute(shop, "get_cart") == initial
+
+
+@pytest.mark.parametrize("failure", ["unknown", "cart_unavailable", "challenge"])
+def test_cleanup_after_interrupted_batch(failure, monkeypatch):
+    shop = Shop()
+    initial = execute(shop, "get_cart")
+    reads = []
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(cycle, "sleep", no_wait, raising=False)
+
+    def disrupt(store, name, result):
+        if name == "select_cart_items" and len(result["results"]) == 2:
+            return {"status": "cart_unavailable"}
+        if store.sessions == 3 and name == "get_cart":
+            reads.append(name)
+            if len(reads) == 1:
+                if failure == "cart_unavailable":
+                    result["combo"] = {"status": failure}
+                else:
+                    return {"status": failure}
+        return result
+
+    shop.failure = disrupt
+    with pytest.raises(cycle.Failure, match="challenge" if failure == "challenge" else "select_cart_items"):
+        anyio.run(cycle.run, shop.connect)
+    if failure == "challenge":
+        assert len(reads) == 1
+        assert shop.rows["combo"] != [item("701")]
+    else:
+        assert execute(shop, "get_cart") == initial
+        assert sum(name == "remove_from_cart" for name, _ in shop.calls) == 3
