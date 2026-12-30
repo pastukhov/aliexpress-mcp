@@ -13,7 +13,9 @@ jobs:
   ready:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login == github.repository_owner
+      (github.event.pull_request.user.login == github.repository_owner ||
+       (github.event.pull_request.user.login == 'dependabot[bot]' &&
+        github.event.pull_request.user.id == 49699333))
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:

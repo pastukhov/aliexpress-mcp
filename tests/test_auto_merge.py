@@ -37,7 +37,9 @@ def test_merge_events_and_permissions():
     assert "permissions" not in signal
     assert " ".join(signal["if"].split()) == (
         "github.event.pull_request.head.repo.full_name == github.repository && "
-        "github.event.pull_request.user.login == github.repository_owner")
+        "(github.event.pull_request.user.login == github.repository_owner || "
+        "(github.event.pull_request.user.login == 'dependabot[bot]' && "
+        "github.event.pull_request.user.id == 49699333))")
     job = merge["jobs"]["merge"]
     assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
     assert " ".join(job["if"].split()) == (
@@ -98,7 +100,7 @@ def test_merge_decision(tmp_path, prs, number, accepted):
 def test_observer_is_independent_and_read_only():
     observer = workflow("verify-auto-merge")
     assert observer["on"] == {"pull_request": {
-        "branches": ["main"], "types": ["ready_for_review", "synchronize"]}}
+        "branches": ["main"], "types": ["opened", "reopened", "ready_for_review", "synchronize"]}}
     assert observer["permissions"] == {"actions": "read", "pull-requests": "read"}
     job = observer["jobs"]["verify"]
     assert "permissions" not in job
@@ -178,3 +180,18 @@ def test_missing_required_job(tmp_path):
     result = observe(tmp_path, [([GREEN], MERGED)], versions="3.10 3.13")
     assert result.returncode == 1
     assert "Missing" in result.stdout
+
+
+@pytest.mark.parametrize("conclusion, expected", [("failure", "blocked"), ("success", "merged")])
+def test_dependabot_observer(tmp_path, conclusion, expected):
+    branch = "dependabot/uv/anyio-4.17.0"
+    bot = {"login": "dependabot[bot]", "id": 49699333}
+    pr = ENABLED | {"user": bot, "head": ENABLED["head"] | {"ref": branch}, "auto_merge": None}
+    run = PENDING | {"head_branch": branch, "pull_requests": [{"number": pr["number"]}]}
+    done = run | {"status": "completed", "conclusion": conclusion}
+    final = pr
+    if conclusion == "success":
+        final = MERGED | {"head": pr["head"], "user": bot, "auto_merge": None}
+    result = observe(tmp_path, [([run], pr), ([done], final)])
+    assert result.returncode == 0, result.stderr
+    assert expected in result.stdout

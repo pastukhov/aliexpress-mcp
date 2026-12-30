@@ -10,17 +10,20 @@ CI runs on drafts. If you own the repository and CI has already passed,
 marking a draft **Ready for review** can merge it immediately. Finish your
 review first. You don't need to push another commit or rerun CI.
 
-To troubleshoot a PR that stays open, check the **PR ready** run for the
-branch, then the **Auto-merge** run on `main`. A successful Auto-merge run
-can leave a draft open. Check the PR state and required checks as well.
+For a PR opened ready, CI triggers **Auto-merge** on `main`. When a draft
+becomes ready, **PR ready** also triggers it, even if CI already finished.
+A successful Auto-merge run can leave a draft open. Check the PR state and
+required checks as well.
 
 Every CI run tests the workflow triggers, permissions and merge decisions.
 To run just these tests on Linux with Bash, jq and the dev dependencies,
 use `.venv/bin/python -m pytest -q tests/test_auto_merge.py`. They run the
 workflow scripts against synthetic PRs with a fake GitHub CLI.
 
-**Verify auto-merge** observes owner PRs from this repository when marked
-ready and on subsequent pushes. It waits up to 20 minutes for the matching
+**Verify auto-merge** watches non-draft PRs from the repository owner and
+Dependabot on branches in this repository. It runs on open, reopen, marking
+ready and subsequent pushes. The author check uses the PR author, including
+both bot login and ID for Dependabot. It waits up to 20 minutes for the matching
 PR CI run on that branch and head SHA. Enabling auto-merge is not a pass.
 
 - After failed CI, the PR must remain open and blocked after 30 seconds.

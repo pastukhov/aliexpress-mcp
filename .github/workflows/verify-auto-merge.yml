@@ -5,7 +5,7 @@ name: Verify auto-merge
 on:
   pull_request:
     branches: [main]
-    types: [ready_for_review, synchronize]
+    types: [opened, reopened, ready_for_review, synchronize]
 
 permissions:
   actions: read
@@ -16,7 +16,9 @@ jobs:
     if: >-
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login == github.repository_owner
+      (github.event.pull_request.user.login == github.repository_owner ||
+       (github.event.pull_request.user.login == 'dependabot[bot]' &&
+        github.event.pull_request.user.id == 49699333))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
