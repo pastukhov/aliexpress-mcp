@@ -1,0 +1,20 @@
+name: PR ready
+
+# CI may have finished while the PR was a draft. Signal the default-branch
+# workflow without checking out code, granting write access or repeating CI.
+on:
+  pull_request:
+    branches: [main]
+    types: [ready_for_review]
+
+permissions: {}
+
+jobs:
+  ready:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "PR marked ready for review"

@@ -2,26 +2,19 @@ name: Auto-merge
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, PR ready]
     types: [completed]
-  # CI may already have finished while the PR was a draft or closed.
-  pull_request_target:
-    branches: [main]
-    types: [ready_for_review, reopened]
 
 permissions: {}
 
 jobs:
   merge:
     if: >-
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'pull_request' &&
-       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.user.login == github.repository_owner)
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
+       github.event.workflow_run.path == '.github/workflows/pr-ready.yml') &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -32,8 +25,8 @@ jobs:
       - name: Squash trusted PRs subject to required checks
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ github.event.workflow_run.path == '.github/workflows/pr-ready.yml' && github.event.workflow_run.pull_requests[0].number || '' }}
         shell: bash
         run: |
           set -euo pipefail
