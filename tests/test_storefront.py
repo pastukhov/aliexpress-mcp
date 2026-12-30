@@ -1006,3 +1006,48 @@ def test_cart_distinguishes_catalog_throttling_before_click(ui, page, monkeypatc
     with pytest.raises(CartError, match="^rate_limited$"):
         ui.act("regular", "add", NEW)
     assert not page.evaluate("window.clicked")
+
+
+@pytest.mark.parametrize("kind", ["regular", "combo"])
+@pytest.mark.parametrize("case", [
+    "ok", "wrong_item", "wrong_sku", "sold_out", "rate_limit", "wrong_dom",
+    "throttled", "no_price", "duplicate_query",
+])
+def test_verify_card_response_without_second_catalog_request(page, ui, catalog, monkeypatch, kind, case):
+    url = storefront.client.PRODUCT_URL + "?sourceId=2&sku_id=103&productId=111"
+    if case == "duplicate_query":
+        url += "&sku_id=104"
+    html = product(kind, script=f"fetch('{url}')", active=case != "wrong_dom")
+    if case == "no_price":
+        html = html.replace("HazeProductPrice", "missing")
+    prepare_add(page, ui, html, kind)
+    if case == "wrong_item":
+        catalog["id"] = "112"
+    if case == "wrong_sku":
+        catalog["skuInfo"]["priceList"][0]["skuId"] = "105"
+    if case == "sold_out":
+        catalog["skuInfo"]["priceList"][0]["availQuantity"] = 0
+    calls = []
+
+    def respond(route):
+        calls.append("card")
+        payload = {"error": "RGV587_ERROR::SM"} if case == "throttled" else {"data": catalog}
+        route.fulfill(status=429 if case in ("rate_limit", "no_price") else 200, json=payload)
+
+    def extra(*args):
+        calls.append("extra")
+        return {"Цвет": "Синий"}
+
+    page.route(url, respond)
+    monkeypatch.setattr(storefront, "_catalog_options", extra)
+    if case == "ok":
+        ui.act(kind, "add", NEW)
+        assert page.evaluate("window.clicked") == "add"
+    else:
+        code = "item_unavailable" if case == "sold_out" else "sku_unconfirmed"
+        if case in ("throttled", "rate_limit", "no_price"):
+            code = "rate_limited"
+        with pytest.raises(CartError, match=code):
+            ui.act(kind, "add", NEW)
+        assert not page.evaluate("window.clicked")
+    assert calls == ["card"]

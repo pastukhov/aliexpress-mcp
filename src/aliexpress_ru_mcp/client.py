@@ -50,7 +50,7 @@ SEARCH_CHAIN_TTL = 30 * 60
 SEARCH_CHAIN_WALK = 4  # at most this many earlier pages are fetched to continue a result set
 
 _BLOCK_MARKERS = ("_____tmd_____", "x5secdata", "rgv587_flag", "FAIL_SYS_USER_VALIDATE")
-_THROTTLE_MARKERS = ("RGV587_ERROR::SM",)
+THROTTLE_MARKERS = ("RGV587_ERROR::SM",)
 
 
 class AliexpressError(RuntimeError):
@@ -246,7 +246,7 @@ class AliexpressClient:
                     self._last_call = time.monotonic()
 
                 head = resp.text[:3000]
-                if any(m in head for m in _THROTTLE_MARKERS) or (resp.status_code == 429 and not _is_block(resp, head)):
+                if any(m in head for m in THROTTLE_MARKERS) or (resp.status_code == 429 and not _is_block(resp, head)):
                     if throttled:
                         raise RateLimited(
                             "aliexpress.ru is throttling this IP (RGV587 / HTTP 429). Wait a few "
