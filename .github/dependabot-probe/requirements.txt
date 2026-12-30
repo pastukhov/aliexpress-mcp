@@ -1,2 +1,2 @@
 # Temporary Dependabot event probe only. Never installed by CI or the application.
-six==1.16.0
+six==1.17.0
