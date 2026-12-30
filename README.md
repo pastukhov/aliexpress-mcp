@@ -240,8 +240,19 @@ quantities (1 → 2 → 1), selection and batch switching, and reads both carts
 after each write. It restarts MCP with a populated Choice cart and compares
 both final revisions with the originals. It never checks out.
 
+If only the totals differ, the script reads both carts once more and
+requires the exact revision reported by the write. Before a first click,
+the server can recheck a revision conflict once. It requires the caller's
+original revision and identical rows across both reads. It never retries
+a click to resolve a mismatch.
+
+If the catalog throttles SKU verification, `add_to_cart` returns
+`rate_limited` before clicking. Stop the series and wait several minutes
+before the next run.
+
 Success prints `PASS: both carts restored` and exits with code 0. On failure,
-cleanup attempts to remove only confirmed test lines. Inspect both carts
+cleanup attempts to remove only confirmed test lines. Cleanup retries failed reads up to twice for
+`unknown` or `cart_unavailable`. The original run still fails. Inspect both carts
 after a transport failure, an unconfirmed addition or an interrupted run.
 A pre-existing test product stops the run before writes. Replace unavailable
 variants in `REGULAR`, `COMBO_A` and `COMBO_B` in the script. Neither pytest

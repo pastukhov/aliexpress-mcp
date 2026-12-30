@@ -57,7 +57,7 @@ class CartError(Exception):
         self.code = code if code in {
             "logged_out", "challenge", "unknown", "account_changed",
             "cart_unavailable", "interface_changed", "revision_conflict",
-            "sku_unconfirmed", "item_unavailable", "item_not_found",
+            "rate_limited", "sku_unconfirmed", "item_unavailable", "item_not_found",
             "ambiguous_cart", "invalid_argument", "deadline_exceeded",
         } else "unknown"
         super().__init__(self.code)
@@ -165,7 +165,13 @@ def _write(ui, account: str, action: str, params: dict) -> dict:
         raise CartError("invalid_argument")
     cart = _read(ui, account, kind)
     if params.get("revision") != cart["revision"]:
-        raise CartError("revision_conflict")
+        # Totals can settle after the rows. Recheck before any action, never
+        # substitute a newer revision or proceed if the lines changed.
+        check_deadline(getattr(ui, "deadline", None))
+        verified = _read(ui, account, kind)
+        if params.get("revision") != verified["revision"] or cart["items"] != verified["items"]:
+            raise CartError("revision_conflict")
+        cart = verified
     steps = _plan(account, cart, action, params)
     result = {"status": "unchanged", "cart": cart}
     if action == "select_cart_items":

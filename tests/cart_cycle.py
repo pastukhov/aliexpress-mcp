@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from time import monotonic
 
 import anyio
+from anyio import sleep
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -62,14 +63,38 @@ def rows(data):
     return {row["line_id"]: row for k in KINDS for row in data[k]["items"]}
 
 
-async def read(call):
+async def read(call, *, cleanup=False):
     data = await call("get_cart")
+    if cleanup:
+        # Keep the failing step visible. Only retry reads needed for cleanup.
+        for delay in (1, 3):
+            statuses = {data["status"]}
+            if data["status"] == "ok":
+                statuses.update(data[k]["status"] for k in KINDS)
+            if statuses == {"ok"} or statuses - {"ok", "unknown", "cart_unavailable"}:
+                break
+            await sleep(delay)
+            data = await call("get_cart")
     require(data["status"] == "ok", f"get_cart: {data['status']}")
     for kind in KINDS:
         cart = data[kind]
         require(cart["status"] == "ok", f"{kind}: {cart['status']}")
         require(all(r["writable"] and r["line_id"] for r in cart["items"]), "Ambiguous cart")
     return data
+
+
+def mismatch(expected, actual):
+    """Report only field names, never account data, revisions or values."""
+    left, right = ({r["line_id"]: r for r in c["items"]} for c in (expected, actual))
+    if left.keys() != right.keys():
+        return "lines", False
+    fields = {key for line in left for key in left[line]
+              if left[line][key] != right[line].get(key)}
+    if fields:
+        return ", ".join(sorted(fields)), False
+    totals = [key for key, value in expected["totals"].items()
+              if actual["totals"].get(key) != value]
+    return ", ".join(sorted(totals)) or "revision", bool(totals)
 
 
 async def run(open_session=connect):
@@ -92,9 +117,17 @@ async def run(open_session=connect):
             owned[matches[0]["line_id"]] = kind
         current = await read(call)
         require(result["status"] == "updated", f"{name}: {result['status']}")
-        require(result["cart"]["revision"] == current[kind]["revision"], "Readback mismatch")
+        expected = result["cart"]
         other = "combo" if kind == "regular" else "regular"
         require(current[other]["revision"] == before[other]["revision"], "Other cart changed")
+        if expected["revision"] != current[kind]["revision"]:
+            fields, totals_only = mismatch(expected, current[kind])
+            detail = f"{kind} {name}: readback mismatch ({fields})"
+            require(totals_only, detail)
+            print(f"{detail}. Checking totals once more.", flush=True)
+            current = await read(call)
+            require(current[other]["revision"] == before[other]["revision"], "Other cart changed")
+            require(current[kind]["revision"] == expected["revision"], detail)
         actual = rows(current)
         if name == "remove_from_cart":
             del owned[args["line_id"]]
@@ -152,11 +185,11 @@ async def run(open_session=connect):
         with anyio.CancelScope(shield=True):
             async with open_session() as call:
                 for line, kind in reversed(owned.items()):
-                    state = await read(call)
+                    state = await read(call, cleanup=True)
                     if line in rows(state):
                         await call("remove_from_cart", revision=state[kind]["revision"], line_id=line)
-                        await read(call)
-                require(revisions(await read(call)) == revisions(initial),
+                        await read(call, cleanup=True)
+                require(revisions(await read(call, cleanup=True)) == revisions(initial),
                         "Cleanup unconfirmed. Inspect both carts.")
         raise
 

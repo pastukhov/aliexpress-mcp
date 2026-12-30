@@ -387,3 +387,42 @@ def test_deadline_preserves_confirmed_changes_without_further_writes(monkeypatch
         assert result["cart"]["items"][0]["quantity"] == 4
     else:
         assert result["status"] == "deadline_exceeded"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_preflight_rechecks_transient_revision_before_first_click(persistent):
+    class Loading(InteractiveStore):
+        reads = 0
+
+        def read(self, kind):
+            data = super().read(kind)
+            self.reads += 1
+            if self.reads == 1 or persistent:
+                data["totals"] = {"items_rub": 100}
+            return data
+
+    store = Loading(item())
+    cart = snapshot(store.account, "regular", {"items": store.rows["regular"]})
+    result = execute(store, "remove_from_cart", line_id=cart["items"][0]["line_id"],
+                     revision=cart["revision"])
+    assert result["status"] == ("revision_conflict" if persistent else "updated")
+    assert store.reads == (2 if persistent else 3)
+    assert store.clicks == ([] if persistent else [("regular", "remove", "101")])
+
+
+def test_preflight_refuses_changed_lines_even_if_second_revision_matches():
+    class Changing(InteractiveStore):
+        reads = 0
+
+        def read(self, kind):
+            self.reads += 1
+            if self.reads == 1:
+                return {"items": [item(quantity=2)]}
+            return super().read(kind)
+
+    store = Changing(item())
+    cart = snapshot(store.account, "regular", {"items": store.rows["regular"]})
+    result = execute(store, "remove_from_cart", line_id=cart["items"][0]["line_id"],
+                     revision=cart["revision"])
+    assert result["status"] == "revision_conflict"
+    assert not store.clicks

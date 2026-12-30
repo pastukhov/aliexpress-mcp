@@ -995,3 +995,14 @@ def test_cart_transient_read_recovers(page, monkeypatch, kind, failure):
     assert [dest for _, dest in calls] == [url, url]
     if failure == "timeout":
         assert ui.page is not page and page.is_closed()
+
+
+def test_cart_distinguishes_catalog_throttling_before_click(ui, page, monkeypatch):
+    def throttled(*args):
+        raise storefront.client.RateLimited("private details")
+
+    monkeypatch.setattr(storefront, "_catalog_options", throttled)
+    prepare_add(page, ui, product())
+    with pytest.raises(CartError, match="^rate_limited$"):
+        ui.act("regular", "add", NEW)
+    assert not page.evaluate("window.clicked")
