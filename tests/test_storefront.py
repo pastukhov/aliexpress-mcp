@@ -1003,8 +1003,9 @@ def test_cart_distinguishes_catalog_throttling_before_click(ui, page, monkeypatc
 
     monkeypatch.setattr(storefront, "_catalog_options", throttled)
     prepare_add(page, ui, product())
-    with pytest.raises(CartError, match="^rate_limited$"):
+    with pytest.raises(CartError, match="^rate_limited$") as error:
         ui.act("regular", "add", NEW)
+    assert error.value.rate_limit_source == "catalog"
     assert not page.evaluate("window.clicked")
 
 
@@ -1047,8 +1048,10 @@ def test_verify_card_response_without_second_catalog_request(page, ui, catalog, 
         code = "item_unavailable" if case == "sold_out" else "sku_unconfirmed"
         if case in ("throttled", "rate_limit", "no_price"):
             code = "rate_limited"
-        with pytest.raises(CartError, match=code):
+        with pytest.raises(CartError, match=code) as error:
             ui.act(kind, "add", NEW)
+        if code == "rate_limited":
+            assert error.value.rate_limit_source == "productData"
         assert not page.evaluate("window.clicked")
     assert calls == ["card"]
 
@@ -1094,3 +1097,12 @@ def test_reload_of_identical_cart_invalidates_account_check(ui, page, monkeypatc
     with pytest.raises(CartError):
         ui.act("regular", "decrement", second)
     assert page.locator("[class*=ProductNumAction__quantity__]").last.inner_text() == "2"
+
+
+def test_product_page_429_stops_before_catalog(ui, page, monkeypatch):
+    prepare_add(page, ui, product())
+    page.route("https://aliexpress.ru/item/**", lambda route: route.fulfill(status=429, body="busy"))
+    monkeypatch.setattr(storefront, "_catalog_options", lambda *args: pytest.fail("unexpected fallback"))
+    with pytest.raises(CartError, match="^rate_limited$") as error:
+        ui.act("regular", "add", NEW)
+    assert error.value.rate_limit_source == "card"

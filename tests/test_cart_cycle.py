@@ -195,3 +195,38 @@ def test_cleanup_retries_only_preclick_unavailability(error, capsys):
         anyio.run(cycle.run, shop.connect)
     assert shop.attempts == (2 if error == "cart_unavailable" else 1)
     assert "set_cart_quantity: challenge" in capsys.readouterr().out
+
+
+def test_series_spaces_sku_checks_across_restarts(monkeypatch):
+    now = 0
+    additions = []
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    class TimedShop(Shop):
+        async def call(self, name, **args):
+            if name == "add_to_cart":
+                additions.append(now)
+                await advance(10)
+            return await super().call(name, **args)
+
+    monkeypatch.setattr(cycle, "monotonic", lambda: now)
+    monkeypatch.setattr(cycle, "sleep", advance)
+    anyio.run(cycle.series, 2, TimedShop().connect)
+    assert additions == [0, 60, 120, 180, 240, 300]
+
+
+def test_series_stops_on_throttle_without_replaying_add():
+    class Limited(Shop):
+        async def call(self, name, **args):
+            if name == "add_to_cart":
+                self.calls.append((name, args))
+                return {"status": "rate_limited", "rate_limit_source": "productData"}
+            return await super().call(name, **args)
+
+    shop = Limited()
+    with pytest.raises(cycle.Failure, match="rate_limited.*productData"):
+        anyio.run(cycle.series, 3, shop.connect)
+    assert sum(name == "add_to_cart" for name, _ in shop.calls) == 1
