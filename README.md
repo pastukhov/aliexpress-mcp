@@ -90,6 +90,15 @@ use the returned `cart.revision`. On `revision_conflict`, `partial` or
 taking any further action. Partially completed operations can leave changes in place.
 Check the per-line `results` and any `differences`.
 
+Within one locked profile, `get_cart` checks the account before reading
+both carts and again before returning any data, even if one cart failed.
+For a cart control, the account check immediately after reading that cart
+can cover one action on the same document within 250 ms. Navigation,
+delays, the product page and removal confirmation require fresh checks.
+No account result is shared across tool calls. If the first read after a
+selection shows the old revision, the server verifies it once more without
+repeating the click.
+
 The server stops starting new cart actions after 90 seconds, including queue
 time. For `deadline_exceeded`, `partial` or `outcome_unknown`, read the cart
 again before requesting any remaining changes.
@@ -254,7 +263,9 @@ before the next run.
 
 Success prints `PASS: both carts restored` and exits with code 0. On failure,
 cleanup attempts to remove only confirmed test lines. Cleanup retries failed reads up to twice for
-`unknown` or `cart_unavailable`. The original run still fails. Inspect both carts
+`unknown` or `cart_unavailable`. If removal was refused before a click
+with `cart_unavailable`, cleanup can request it once more after confirming
+both revisions are unchanged. The original run still fails. Inspect both carts
 after a transport failure, an unconfirmed addition or an interrupted run.
 A pre-existing test product stops the run before writes. Replace unavailable
 variants in `REGULAR`, `COMBO_A` and `COMBO_B` in the script. Neither pytest

@@ -180,15 +180,23 @@ async def run(open_session=connect):
             await change("combo", "remove_from_cart", line_id=b)
             await change("combo", "remove_from_cart", line_id=a)
             require(revisions(await read(call)) == revisions(initial), "Cart not restored")
-    except BaseException:
-        print("Checking cleanup", flush=True)
+    except BaseException as exc:
+        reason = str(exc) if isinstance(exc, Failure) else type(exc).__name__
+        print(f"Checking cleanup after {reason}", flush=True)
         with anyio.CancelScope(shield=True):
             async with open_session() as call:
                 for line, kind in reversed(owned.items()):
                     state = await read(call, cleanup=True)
                     if line in rows(state):
-                        await call("remove_from_cart", revision=state[kind]["revision"], line_id=line)
-                        await read(call, cleanup=True)
+                        revision = state[kind]["revision"]
+                        result = await call("remove_from_cart", revision=revision, line_id=line)
+                        checked = await read(call, cleanup=True)
+                        # cart_unavailable is a pre-click refusal. Never retry
+                        # ambiguous results or substitute a changed revision.
+                        if (result["status"] == "cart_unavailable" and line in rows(checked)
+                                and revisions(checked) == revisions(state)):
+                            await call("remove_from_cart", revision=revision, line_id=line)
+                            await read(call, cleanup=True)
                 require(revisions(await read(call, cleanup=True)) == revisions(initial),
                         "Cleanup unconfirmed. Inspect both carts.")
         raise

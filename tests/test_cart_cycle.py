@@ -174,3 +174,24 @@ def test_cleanup_after_interrupted_batch(failure, monkeypatch):
     else:
         assert execute(shop, "get_cart") == initial
         assert sum(name == "remove_from_cart" for name, _ in shop.calls) == 3
+
+
+@pytest.mark.parametrize("error", ["cart_unavailable", "outcome_unknown", "revision_conflict"])
+def test_cleanup_retries_only_preclick_unavailability(error, capsys):
+    class Interrupted(Shop):
+        attempts = 0
+
+        async def call(self, name, **args):
+            if name == "set_cart_quantity":
+                return {"status": "challenge"}
+            if name == "remove_from_cart":
+                self.attempts += 1
+                if self.attempts == 1:
+                    return {"status": error}
+            return await super().call(name, **args)
+
+    shop = Interrupted()
+    with pytest.raises(cycle.Failure):
+        anyio.run(cycle.run, shop.connect)
+    assert shop.attempts == (2 if error == "cart_unavailable" else 1)
+    assert "set_cart_quantity: challenge" in capsys.readouterr().out
